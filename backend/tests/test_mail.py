@@ -1,0 +1,60 @@
+import asyncio
+from email.message import EmailMessage
+
+from app.services import mail
+from app.services.schedule_import import interpret_schedule_state, priority_route_ids
+
+
+def test_without_smtp_the_link_stays_in_the_log(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(mail.settings, "smtp_host", "")
+    sent = asyncio.run(mail.send_confirmation("person@example.com", "https://agentbi.online/api/v1/auth/confirm?token=abc"))
+    assert sent is False
+    assert any("SMTP не настроен" in record.message and "token=abc" in record.message for record in caplog.records)
+
+
+def test_confirmation_is_sent_through_smtp(monkeypatch) -> None:
+    delivered: dict[str, str] = {}
+
+    class FakeSMTP:
+        def __init__(self, host: str, port: int, timeout: int = 20) -> None:
+            delivered["host"] = host
+            delivered["port"] = str(port)
+
+        def __enter__(self) -> "FakeSMTP":
+            return self
+
+        def __exit__(self, *args) -> bool:
+            return False
+
+        def starttls(self) -> None:
+            delivered["tls"] = "yes"
+
+        def login(self, user: str, password: str) -> None:
+            delivered["user"] = user
+
+        def send_message(self, message: EmailMessage) -> None:
+            delivered["to"] = str(message["To"])
+            delivered["body"] = message.get_content()
+
+    monkeypatch.setattr(mail.settings, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(mail.settings, "smtp_port", 587)
+    monkeypatch.setattr(mail.settings, "smtp_user", "bot@example.com")
+    monkeypatch.setattr(mail.settings, "smtp_password", "secret")
+    monkeypatch.setattr(mail.settings, "smtp_from", "SmartTransit <bot@example.com>")
+    monkeypatch.setattr(mail.settings, "smtp_tls", True)
+    monkeypatch.setattr(mail.settings, "smtp_ssl", False)
+    monkeypatch.setattr(mail.smtplib, "SMTP", FakeSMTP)
+    link = "https://agentbi.online/api/v1/auth/confirm?token=abc"
+    assert asyncio.run(mail.send_confirmation("person@example.com", link)) is True
+    assert delivered["host"] == "smtp.example.com"
+    assert delivered["to"] == "person@example.com"
+    assert link in delivered["body"]
+
+
+def test_popular_routes_and_schedule_state() -> None:
+    chosen = priority_route_ids({"slow": 2, "busy": 50, "mid": 10}, limit=2)
+    assert chosen == {"busy", "mid"}
+    assert interpret_schedule_state("loading", 0) == "loading"
+    assert interpret_schedule_state("loading", 12) == "partial"
+    assert interpret_schedule_state("ready", 12) == "ready"
+    assert interpret_schedule_state(None, 0) == "absent"

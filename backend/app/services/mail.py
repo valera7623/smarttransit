@@ -19,7 +19,8 @@ def confirmation_link(token: str) -> str:
 
 async def send_confirmation(to_email: str, link: str) -> bool:
     if not settings.smtp_host:
-        log.info("smtp is not configured, confirmation link for %s: %s", to_email, link)
+        # Без хоста регистрация не падает: ссылку можно взять из лога и подтвердить вручную.
+        log.warning("SMTP не настроен: письмо %s не отправлено, ссылка подтверждения: %s", to_email, link)
         return False
     try:
         await asyncio.to_thread(_deliver, to_email, link)

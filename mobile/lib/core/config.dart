@@ -1,8 +1,10 @@
-/// Адрес API. Для эмулятора Android: `--dart-define=API_BASE=http://10.0.2.2:8000`.
+/// Адрес API. Телефон по умолчанию ходит на боевой сервер.
+/// Локальный backend: `--dart-define=API_BASE=http://10.0.2.2:8000` для эмулятора
+/// или `http://<IP компьютера>:8000` для телефона в той же сети.
 class AppConfig {
   static const apiBase = String.fromEnvironment(
     'API_BASE',
-    defaultValue: 'http://localhost:8000',
+    defaultValue: 'https://agentbi.online',
   );
 
   static const demoLat = 59.9343;

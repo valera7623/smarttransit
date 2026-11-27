@@ -142,7 +142,7 @@ class _AccountPageState extends State<AccountPage> {
                             SnackBar(
                               content: Text(
                                 sent
-                                    ? 'Письмо со ссылкой отправлено'
+                                    ? 'Письмо отправлено. Проверьте почту'
                                     : 'Письмо не ушло. Отправьте его снова, когда почта будет настроена',
                               ),
                             ),

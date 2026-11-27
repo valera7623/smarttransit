@@ -8,6 +8,7 @@ import '../../core/theme.dart';
 import '../favorites/favorites_controller.dart';
 import '../stops/stop.dart';
 import 'itinerary.dart';
+import 'schedule_notice.dart';
 import 'trip_controller.dart';
 import 'trip_store.dart';
 
@@ -97,6 +98,14 @@ class _TripPageState extends State<TripPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
+          if (context.watch<ScheduleNotice>().visible)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                context.watch<ScheduleNotice>().current.message,
+                style: TextStyle(color: context.transit.warning, height: 1.35),
+              ),
+            ),
           if (_plans.isEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),

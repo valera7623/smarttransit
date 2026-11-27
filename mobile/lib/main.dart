@@ -9,6 +9,7 @@ import 'core/storage/local_cache.dart';
 import 'features/account/auth_controller.dart';
 import 'features/arrivals/arrival_mode.dart';
 import 'features/favorites/favorites_controller.dart';
+import 'features/trip/schedule_notice.dart';
 import 'features/trip/trip_controller.dart';
 import 'features/trip/trip_service.dart';
 import 'features/settings/city_controller.dart';
@@ -38,6 +39,7 @@ Future<void> main() async {
           create: (context) => AuthController(api: context.read<ApiClient>()),
         ),
         ChangeNotifierProvider(create: (_) => TripController()),
+        ChangeNotifierProvider(create: (_) => ScheduleNotice()),
         ChangeNotifierProvider(create: (_) => ArrivalModeController()),
         ChangeNotifierProvider(create: (_) => CityController()),
         ChangeNotifierProvider(create: (_) => DisplaySettings()),

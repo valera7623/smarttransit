@@ -16,6 +16,7 @@ import 'features/settings/arrivals_board.dart';
 import 'features/settings/city_controller.dart';
 import 'features/settings/display_settings.dart';
 import 'features/stops/stops_controller.dart';
+import 'features/trip/schedule_notice.dart';
 import 'features/trip/trip_controller.dart';
 import 'features/trip/trip_page.dart';
 import 'features/vehicles/realtime_controller.dart';
@@ -71,6 +72,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       });
     });
     context.read<TripController>().restore();
+    context.read<ScheduleNotice>().start(api);
     context.read<ArrivalModeController>().load();
     _boardTimer = Timer.periodic(const Duration(minutes: 10), (_) => _refreshBoard());
     WidgetsBinding.instance.addPostFrameCallback((_) => _onboarding());

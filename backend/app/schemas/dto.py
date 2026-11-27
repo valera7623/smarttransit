@@ -26,6 +26,13 @@ class CityOut(BaseModel):
     attribution: str
 
 
+class ScheduleStatusOut(BaseModel):
+    state: Literal["absent", "loading", "partial", "ready"]
+    calls: int = 0
+    stops: int = 0
+    message: str = ""
+
+
 class MetaOut(BaseModel):
     server_time: datetime
     freshness: FreshnessPolicyOut

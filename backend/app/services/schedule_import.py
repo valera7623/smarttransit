@@ -18,6 +18,10 @@ from app.services.schedule import clear_calendar_cache, parse_gtfs_clock, parse_
 
 log = logging.getLogger(__name__)
 
+# Сначала пишем маршруты с наибольшим числом рейсов, чтобы прогноз появился до конца файла.
+PRIORITY_ROUTES = 40
+PRIORITY_BATCH = 400
+
 _UPSERT = text(
     """
     INSERT INTO scheduled_calls (route_id, stop_id, service_id, departures)
@@ -87,6 +91,22 @@ async def ensure_schedule_tables() -> None:
         await session.commit()
 
 
+def priority_route_ids(trip_counts: dict[str, int], limit: int = PRIORITY_ROUTES) -> set[str]:
+    ranked = sorted(trip_counts.items(), key=lambda item: (-item[1], item[0]))
+    return {route_id for route_id, _ in ranked[:limit]}
+
+
+def interpret_schedule_state(meta: str | None, stored_calls: int) -> str:
+    """ready — импорт закончен, partial — уже можно спрашивать часть остановок."""
+    if meta == "ready":
+        return "ready"
+    if meta == "partial" or stored_calls > 0:
+        return "partial"
+    if meta == "loading":
+        return "loading"
+    return "absent"
+
+
 async def schedule_is_ready() -> bool:
     try:
         async with SessionLocal() as session:
@@ -109,20 +129,12 @@ async def import_schedule(payload: bytes) -> None:
     if len(routes) < 10 or len(stops) < 10:
         log.info("schedule import skipped: catalog is not ready")
         return
-    log.info("schedule import started")
+    await _set_meta("loading")
+    log.info("schedule import started, routes=%s stops=%s", len(routes), len(stops))
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         await _store_calendar(archive, routes)
         await _store_calls(archive, routes, stops)
-    async with SessionLocal() as session:
-        await session.execute(
-            text(
-                """
-                INSERT INTO app_meta (key, value) VALUES ('schedule', 'ready')
-                ON CONFLICT (key) DO UPDATE SET value = 'ready'
-                """
-            )
-        )
-        await session.commit()
+    await _set_meta("ready")
     clear_calendar_cache()
     log.info("schedule import finished")
 
@@ -222,15 +234,22 @@ async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: 
         log.warning("gtfs has no trips or stop_times")
         return
     trips: dict[str, tuple[int, str]] = {}
+    trip_counts: dict[str, int] = {}
     for row in _csv(archive, "trips.txt"):
-        route_id = routes.get(row.get("route_id", "").strip())
+        gtfs_route = row.get("route_id", "").strip()
+        route_id = routes.get(gtfs_route)
         trip_id = row.get("trip_id", "").strip()
         service_id = row.get("service_id", "").strip()
         if route_id is None or not trip_id or not service_id:
             continue
         trips[trip_id] = (route_id, service_id)
+        trip_counts[gtfs_route] = trip_counts.get(gtfs_route, 0) + 1
+    priority = {routes[gtfs_id] for gtfs_id in priority_route_ids(trip_counts) if gtfs_id in routes}
+    log.info("schedule priority routes=%s", len(priority))
     batch: dict[tuple[int, int, str], set[int]] = {}
+    priority_batch: dict[tuple[int, int, str], set[int]] = {}
     seen = 0
+    partial = False
     for row in _csv(archive, "stop_times.txt"):
         trip = trips.get(row.get("trip_id", "").strip())
         stop_id = stops.get(row.get("stop_id", "").strip())
@@ -240,15 +259,59 @@ async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: 
         if clock is None:
             continue
         route_id, service_id = trip
-        batch.setdefault((route_id, stop_id, service_id), set()).add(clock)
+        key = (route_id, stop_id, service_id)
+        batch.setdefault(key, set()).add(clock)
+        if route_id in priority:
+            priority_batch.setdefault(key, set()).add(clock)
         seen += 1
+        # Популярные маршруты сбрасываем чаще, чтобы прогноз открылся до конца zip.
+        if len(priority_batch) >= PRIORITY_BATCH:
+            await _flush(priority_batch)
+            for done in priority_batch:
+                batch.pop(done, None)
+            priority_batch = {}
+            if not partial:
+                partial = True
+                await _set_meta("partial")
+                log.info("schedule partial: popular routes are queryable, kept=%s", seen)
         if len(batch) >= 4000:
             await _flush(batch)
             batch = {}
-        if seen % 500_000 == 0:
-            log.info("schedule rows read: %s", seen)
+        if seen % 100_000 == 0:
+            log.info("schedule progress kept=%s partial=%s", seen, partial)
+    await _flush(priority_batch)
     await _flush(batch)
+    if not partial and seen:
+        await _set_meta("partial")
     log.info("schedule rows kept: %s", seen)
+
+
+async def read_schedule_status() -> tuple[str, int, int]:
+    try:
+        async with SessionLocal() as session:
+            meta = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule'"))
+            calls = int(await session.scalar(text("SELECT COUNT(*) FROM scheduled_calls")) or 0)
+            stops = int(await session.scalar(text("SELECT COUNT(DISTINCT stop_id) FROM scheduled_calls")) or 0)
+    except Exception:
+        log.warning("schedule status unavailable", exc_info=True)
+        return "absent", 0, 0
+    return interpret_schedule_state(None if meta is None else str(meta), calls), calls, stops
+
+
+async def _set_meta(value: str) -> None:
+    async with SessionLocal() as session:
+        await session.execute(
+            text(
+                """
+                INSERT INTO app_meta (key, value) VALUES ('schedule', :value)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                """
+            ),
+            {"value": value},
+        )
+        await session.commit()
+    if value in ("partial", "ready"):
+        clear_calendar_cache()
 
 
 async def _flush(batch: dict[tuple[int, int, str], set[int]]) -> None:

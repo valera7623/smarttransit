@@ -8,6 +8,7 @@ import '../../features/routes/transit_route.dart';
 import '../../features/favorites/saved_item.dart';
 import '../../features/stops/stop.dart';
 import '../../features/trip/itinerary.dart';
+import '../../features/trip/schedule_notice.dart';
 import '../../features/vehicles/feed_status.dart';
 import '../../features/vehicles/vehicle.dart';
 import '../config.dart';
@@ -70,6 +71,10 @@ class ApiClient {
     return [
       for (final item in list) Stop.fromJson(item, fetchedAt: fetchedAt),
     ];
+  }
+
+  Future<ScheduleSnapshot> fetchScheduleStatus() async {
+    return ScheduleSnapshot.fromJson(await _getMap('/api/v1/schedule/status'));
   }
 
   Future<FeedStatus> fetchFeedStatus() async {
