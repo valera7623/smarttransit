@@ -47,14 +47,14 @@ services:
       LOG_FORMAT: json
       OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://agentbi.online}
-    ports:
-      - "8096:8000"
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: "${SMTP_FROM:-SmartTransit <noreply@localhost>}"
       SMTP_TLS: ${SMTP_TLS:-true}
+    ports:
+      - "8096:8000"
     volumes:
       - gtfs-cache:/var/cache/gtfs
     depends_on:
