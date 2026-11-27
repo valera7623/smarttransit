@@ -11,7 +11,8 @@ import logging
 import zipfile
 from datetime import date
 
-from sqlalchemy import text
+from sqlalchemy import Integer, bindparam, text
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from app.core.db import SessionLocal
 from app.services.schedule import clear_calendar_cache, parse_gtfs_clock, parse_gtfs_date, weekday_mask
@@ -25,7 +26,7 @@ PRIORITY_BATCH = 400
 _UPSERT = text(
     """
     INSERT INTO scheduled_calls (route_id, stop_id, service_id, departures)
-    VALUES (:route_id, :stop_id, :service_id, CAST(:departures AS integer[]))
+    VALUES (:route_id, :stop_id, :service_id, :departures)
     ON CONFLICT (route_id, stop_id, service_id) DO UPDATE
     SET departures = (
         SELECT ARRAY(
@@ -35,7 +36,31 @@ _UPSERT = text(
         )
     )
     """
-)
+).bindparams(bindparam("departures", type_=ARRAY(Integer)))
+
+
+def departures_as_list(value: object) -> list[int]:
+    """integer[] принимает только список. '{19800,20820}' разбираем, если пачка уже стала строкой."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw = value.strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            raw = raw[1:-1]
+        if not raw.strip():
+            return []
+        parts = raw.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        parts = list(value)
+    else:
+        return []
+    numbers: list[int] = []
+    for part in parts:
+        try:
+            numbers.append(int(str(part).strip()))
+        except (TypeError, ValueError):
+            continue
+    return numbers
 
 
 async def ensure_schedule_tables() -> None:
@@ -325,7 +350,7 @@ async def _flush(batch: dict[tuple[int, int, str], set[int]]) -> None:
                     "route_id": route_id,
                     "stop_id": stop_id,
                     "service_id": service_id,
-                    "departures": "{" + ",".join(str(item) for item in sorted(times)) + "}",
+                    "departures": departures_as_list(sorted(times)),
                 }
                 for (route_id, stop_id, service_id), times in batch.items()
             ],

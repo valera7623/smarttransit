@@ -2,7 +2,7 @@ import asyncio
 from email.message import EmailMessage
 
 from app.services import mail
-from app.services.schedule_import import interpret_schedule_state, priority_route_ids
+from app.services.schedule_import import departures_as_list, interpret_schedule_state, priority_route_ids
 
 
 def test_without_smtp_the_link_stays_in_the_log(caplog, monkeypatch) -> None:
@@ -58,3 +58,16 @@ def test_popular_routes_and_schedule_state() -> None:
     assert interpret_schedule_state("loading", 12) == "partial"
     assert interpret_schedule_state("ready", 12) == "ready"
     assert interpret_schedule_state(None, 0) == "absent"
+
+
+def test_departures_are_stored_as_integers() -> None:
+    assert departures_as_list("{19800,20820,21840}") == [19800, 20820, 21840]
+    assert departures_as_list([19800, 20820]) == [19800, 20820]
+    assert departures_as_list({19800}) == [19800]
+    assert departures_as_list("") == []
+    assert departures_as_list("{}") == []
+    assert departures_as_list(None) == []
+    assert departures_as_list("{19800,нет,20820}") == [19800, 20820]
+    row = departures_as_list(sorted({21840, 19800}))
+    assert row == [19800, 21840]
+    assert all(isinstance(item, int) for item in row)
