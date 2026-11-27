@@ -66,6 +66,24 @@ def feed_is_degraded(status: FeedStatusOut) -> bool:
     return status.level in ("stale", "lost", "offline") or bool(status.notice)
 
 
+def alert_events(previous: FeedStatusOut | None, current: FeedStatusOut) -> list[str]:
+    """События только на переходе, иначе каждый цикл фида слал бы одно и то же."""
+    events: list[str] = []
+    was = False if previous is None else feed_is_degraded(previous)
+    now = feed_is_degraded(current)
+    if now and not was:
+        events.append("feed_degraded")
+    if was and not now:
+        events.append("feed_recovered")
+    if current.notice and (previous is None or current.notice != previous.notice):
+        events.append("vehicles_dropped")
+    previous_mean = 0.0 if previous is None or previous.age_mean_seconds is None else previous.age_mean_seconds
+    current_mean = 0.0 if current.age_mean_seconds is None else current.age_mean_seconds
+    if previous_mean < 45 and current_mean >= 60:
+        events.append("age_grew")
+    return events
+
+
 def log_feed_quality(status: FeedStatusOut) -> None:
     payload = {
         "event": "feed_quality",

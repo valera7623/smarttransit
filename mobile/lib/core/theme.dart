@@ -90,6 +90,7 @@ ThemeData buildAppTheme(Brightness brightness) {
     colorScheme: scheme,
     scaffoldBackgroundColor: palette.background,
     extensions: [palette],
+    // Размер текста берётся из системы. Крупный шрифт увеличивает эти стили сам.
     textTheme: base.apply(bodyColor: palette.ink, displayColor: palette.ink),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: palette.card,

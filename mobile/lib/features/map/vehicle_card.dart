@@ -52,8 +52,7 @@ class VehicleCard extends StatelessWidget {
                 const SizedBox(width: 8),
                 Icon(transportIcon(vehicle.transportType), size: 16),
                 const SizedBox(width: 4),
-                Text(transportLabel(vehicle.transportType)),
-                const Spacer(),
+                Expanded(child: Text(transportLabel(vehicle.transportType), overflow: TextOverflow.ellipsis)),
                 IconButton(
                   tooltip: saved ? 'Убрать маршрут из избранного' : 'Сохранить маршрут',
                   onPressed: () async {
@@ -77,17 +76,17 @@ class VehicleCard extends StatelessWidget {
             if (next != null)
               Text(
                 vehicle.dwelling ? 'Стоит: $next' : 'Далее: $next',
-                style: const TextStyle(color: Color(0xFF5E6A7D)),
+                style: TextStyle(color: context.transit.muted),
               ),
-            if (speed > 0) Text('$speed км/ч', style: const TextStyle(color: Color(0xFF5E6A7D))),
+            if (speed > 0) Text('$speed км/ч', style: TextStyle(color: context.transit.muted)),
             const SizedBox(height: 6),
             FreshnessBadge(freshness: freshness, age: age),
             if (vehicle.telemetryGap && freshness != Freshness.fresh)
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   'Демонстрация обрыва телеметрии',
-                  style: TextStyle(color: Color(0xFF8D6A2F), fontSize: 12),
+                  style: TextStyle(color: context.transit.warning, fontSize: 12),
                 ),
               ),
           ],

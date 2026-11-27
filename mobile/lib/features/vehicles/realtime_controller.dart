@@ -39,6 +39,7 @@ class RealtimeController extends ChangeNotifier {
   List<CityInfo> cities = FeedMeta.fallback.cities;
   int cityEpoch = 0;
   FeedStatus? feed;
+  bool refreshing = false;
 
   Timer? _reconnect;
   Timer? _watchdog;
@@ -171,9 +172,15 @@ class RealtimeController extends ChangeNotifier {
       _emit();
       return;
     }
+    final wasDegraded = degraded;
     vehicles = snapshot.vehicles;
     degraded = snapshot.degraded;
     degradedMessage = snapshot.message;
+    if (wasDegraded && !degraded) {
+      debugPrint('SmartTransit feed recovered');
+    } else if (!wasDegraded && degraded) {
+      debugPrint('SmartTransit feed degraded: $degradedMessage');
+    }
     lastSnapshotAt = snapshot.serverTime;
     clock.sync(snapshot.serverTime);
     if (snapshot.feed != null) {
@@ -188,6 +195,26 @@ class RealtimeController extends ChangeNotifier {
           vehicles.map((vehicle) => vehicle.toJson()).toList(),
         ),
       );
+    }
+  }
+
+  /// Ручной запрос снимка. Сокет после этого не рвётся, маркеры берутся из ответа.
+  Future<bool> refreshNow() async {
+    if (refreshing || _closed) return false;
+    refreshing = true;
+    _emit();
+    try {
+      final snapshot = await api.fetchVehicles();
+      if (_closed) return false;
+      _apply(snapshot);
+      await _refreshFeed();
+      return true;
+    } catch (error) {
+      debugPrint('SmartTransit manual refresh failed: $error');
+      return false;
+    } finally {
+      refreshing = false;
+      if (!_closed) _emit();
     }
   }
 

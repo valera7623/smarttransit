@@ -75,6 +75,14 @@ curl -s -H "X-Device-Id: demo" http://localhost:8000/api/v1/favorites
 
 Сокет: `ws://localhost:8000/ws/vehicles`.
 
+## Несколько копий API
+
+Опрос портала пишет снимок в Redis и публикует его в канал `vehicles:updates`. Каждая копия API только подписана на этот канал, поэтому клиент получает машины с любой реплики. Второго опросчика нет: ключ `feed:leader` держит один процесс.
+
+`APP_ROLE=all` — как раньше, один процесс. В `docker-compose.prod.yml` роль разделена: `worker` опрашивает фид, `backend` отвечает на HTTP и WebSocket. Ещё одну копию API можно добавить сервисом с `APP_ROLE=api` и своим портом, а в Caddy указать оба адреса.
+
+`/health` всегда отвечает 200, если процесс жив. Поле `feed` показывает уровень фида. Резкое падение числа машин, рост среднего возраста и переход в stale, lost или offline пишутся в лог. Если задан `ALERT_WEBHOOK_URL`, туда уходит POST с теми же полями, не чаще чем раз в `ALERT_MIN_SECONDS` (по умолчанию 300). Восстановление фида отправляется сразу.
+
 ## Почта и расписание
 
 Письмо подтверждения уходит только если задан `SMTP_HOST`. Ссылка в письме собирается из `PUBLIC_BASE_URL` и ведёт на `GET /api/v1/auth/confirm?token=...`. Без SMTP регистрация проходит, а в лог пишется предупреждение и сама ссылка.
@@ -93,42 +101,39 @@ curl -s http://127.0.0.1:8096/api/v1/schedule/status
 
 ```bash
 make test-backend
-```
-
-Клиент (нужен Flutter 3.50):
-
-```bash
 make test-mobile
 ```
 
-`make test` запускает оба набора. Backend-тесты не поднимают Docker. Сценарный прогон на телефоне или эмуляторе:
+`make test` запускает оба набора. Backend-тесты не поднимают Docker.
+
+Клиентские тесты покрывают свежесть и запасное расписание, маркер на карте, пустые экраны и ошибку загрузки, офлайн-очередь избранного, смену города, ручное обновление фида и пороги «Я в пути». Сценарий «карта → остановка → прогноз → избранное» лежит в `mobile/test/map_flow_test.dart` и гоняется обычным `flutter test`, без эмулятора и без живого фида.
+
+Тот же сценарий на Android-эмуляторе:
 
 ```bash
-cd mobile && flutter test integration_test/smoke_test.dart
+make test-mobile-e2e
 ```
 
-GitHub Actions на pull request гоняет pytest, сборку образа backend, `flutter analyze`, `flutter test` и debug APK.
+Короткий дымовой прогон порогов, без экранов: `mobile/integration_test/smoke_test.dart`.
+
+GitHub Actions на pull request:
+
+- `backend` — pytest и сборка образа;
+- `mobile` — `flutter analyze`, `flutter test`, debug APK;
+- `mobile-e2e` — сценарий карты на эмуляторе API 33. Он отдельным workflow, чтобы долгий эмулятор не блокировал быстрые проверки. Падение `flutter test` по-прежнему валит сборку `mobile`.
 
 ## Деплой на VPS
 
-На общем VPS порты 80 и 443 уже занимает Caddy (`/home/valera/gameforge/Caddyfile`). SmartTransit не занимает их сам: API публикуется на `8096`, а домен `agentbi.online` проксируется туда блоком из `infra/caddy/agentbi.caddy`. Postgres и Redis портов не публикуют. Контейнеры перезапускаются сами (`restart: unless-stopped`), а unit `smarttransit.service` поднимает compose после перезагрузки. Логи Docker режутся по 10 МБ × 5 файлов. Каждую минуту `smarttransit-feed.timer` спрашивает `/health` и `/api/v1/feed/status` и пишет в syslog, если фид просел.
-
-Файлы: `docker-compose.prod.yml`, `infra/nginx/smarttransit.conf`, `infra/systemd/`, `infra/monitor/feed-watch.sh`.
+Пошагово: [DEPLOY.md](DEPLOY.md). Коротко: код в `/opt/smarttransit`, API на порту `8096`, домен `agentbi.online` проксирует общий Caddy. Обновление без сноса базы:
 
 ```bash
-sudo mkdir -p /opt/smarttransit
-sudo rsync -a --exclude .venv --exclude build --exclude .git ./ /opt/smarttransit/
 cd /opt/smarttransit
-printf 'POSTGRES_PASSWORD=%s\nPUBLIC_BASE_URL=http://<IP сервера>\n' "$(openssl rand -hex 16)" | sudo tee .env
-sudo docker compose -f docker-compose.prod.yml up -d --build
-sudo cp infra/systemd/smarttransit.service infra/systemd/smarttransit-feed.service infra/systemd/smarttransit-feed.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now smarttransit.service smarttransit-feed.timer
+sudo sh infra/deploy/update.sh
 ```
 
-Первый старт скачивает GTFS Петербурга, поэтому `/health` может отвечать не сразу. Проверка: `curl -s http://127.0.0.1/health` и `curl -s http://127.0.0.1/api/v1/feed/status`.
+Проверка с сервера: `curl -fsS http://127.0.0.1:8096/health`. Снаружи: `https://agentbi.online/health`. Логи: `docker compose -f docker-compose.prod.yml logs --tail=100 backend worker`.
 
-Пароль root в репозиторий не кладётся. После первого входа его лучше сменить и зайти по SSH-ключу: `ssh-copy-id`, затем в `sshd_config` отключить `PasswordAuthentication`. HTTPS перед nginx ставится отдельно, когда будет домен.
+Пароль root в репозиторий не кладётся. Переход на SSH-ключ и отключение пароля описаны в DEPLOY.md, скрипт `infra/security/harden-ssh.sh` сам ничего не меняет, пока его не запустят с `--apply` и пока в `authorized_keys` нет ключа.
 
 Тесты доменной логики, без Docker:
 
@@ -178,6 +183,12 @@ C:\flutter-3.50.0\bin\flutter.bat run --dart-define=API_BASE=http://10.0.2.2:800
 
 Cleartext для локального HTTP уже включён в манифесте. Кнопка компаса на карте возвращает камеру к демо-маршрутам, если геолокация уехала в другой город и остановок рядом нет.
 
+## Виджет iOS
+
+Рядом с Android-виджетом «Прибытия SmartTransit» есть расширение WidgetKit `ArrivalsWidget`. Оно показывает те же избранные остановки и само запрашивает прибытия примерно раз в 15 минут, пока приложение закрыто. Для режима «Я в пути» на iOS 16.2 и новее поднимается Live Activity.
+
+Оба процесса читают группу `group.ru.smarttransit.smartTransit`. Её нужно включить в подписи приложения и расширения, иначе виджет останется на запасном тексте. Android-виджет от этого не меняется.
+
 ## API
 
 | Метод | Путь | Назначение |
@@ -207,5 +218,5 @@ infra/postgres/init.sql           схема PostGIS и демо-останов�
 
 ## Ограничения
 
-- Один процесс backend: Redis pub/sub уже стоит в тракте, горизонтальное масштабирование сокетов ещё не разведено.
+- На проде API и опрос фида разведены ролями `api` и `worker`. Локальный compose по-прежнему один процесс, `APP_ROLE=all`.
 - У Москвы в этом репозитории демо-симулятор, не живые координаты.

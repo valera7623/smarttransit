@@ -3,7 +3,7 @@ import json
 import logging
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
@@ -14,6 +14,7 @@ from app.core.db import engine, wait_for_db
 from app.services.accounts import ensure_account_tables
 from app.services.catalog import load_graph
 from app.services.cities import primary_city, snapshot_key, updates_channel
+from app.services.live import load_snapshot, runs_ingest
 from app.services.demo_city import DEMO_GRAPH
 from app.services.gtfs_import import (
     download_gtfs,
@@ -83,7 +84,11 @@ async def lifespan(app: FastAPI):
     if settings.feed_source == "spb":
         app.state.graphs["moscow"] = DEMO_GRAPH
         app.state.networks["moscow"] = build_network(DEMO_GRAPH)
-    if settings.feed_source == "spb":
+    ingest = runs_ingest(settings.app_role)
+    log.info("role=%s ingest=%s", settings.app_role, ingest)
+    if not ingest:
+        log.info("api replica does not poll the feed; it reads Redis")
+    elif settings.feed_source == "spb":
         client = SpbClient(settings.spb_rt_base, settings.feed_bbox_list)
         feed = SpbFeed(graph, redis, client, settings.feed_poll_seconds)
         app.state.spb_feed = feed
@@ -147,8 +152,29 @@ app.include_router(stream_router)
 
 
 @app.get("/health", tags=["system"])
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health(request: Request) -> dict:
+    """Процесс жив, даже если фид молчит: иначе Docker перезапустит API зря.
+
+    Качество фида лежит в поле feed. Его же смотрит внешний монитор.
+    """
+    redis = getattr(request.app.state, "redis", None)
+    redis_ok = False
+    feed = None
+    if redis is not None:
+        try:
+            await redis.ping()
+            redis_ok = True
+            snapshot = await load_snapshot(redis, apply_lag=False)
+            if snapshot.feed is not None:
+                feed = snapshot.feed.model_dump(mode="json")
+        except Exception:
+            log.exception("health redis check failed")
+    return {
+        "status": "ok" if redis_ok else "degraded",
+        "role": settings.app_role,
+        "redis": redis_ok,
+        "feed": feed,
+    }
 
 
 @app.get("/", include_in_schema=False)

@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     smtp_ssl: bool = False
     public_base_url: str = "http://localhost:8000"
     log_format: str = "text"
+    # all — один процесс и API, и опрос фида. api — только HTTP/WebSocket.
+    # worker — только опрос портала и публикация в Redis.
+    app_role: str = "all"
+    # Пустой URL не шлёт алерты наружу, только пишет их в лог.
+    alert_webhook_url: str = ""
+    alert_min_seconds: int = 300
     # Публичный сервер OSRM подходит для разработки. Свой инстанс задаётся через OSRM_BASE_URL.
     osrm_base_url: str = "https://router.project-osrm.org"
     # spb — живой GTFS-Realtime Петербурга, sim — встроенная демо-сеть Москвы.

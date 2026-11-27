@@ -6,6 +6,7 @@ import '../../core/freshness/freshness.dart';
 import '../../core/network/api_client.dart';
 import 'arrival_mode.dart';
 import '../../core/theme.dart';
+import '../../shared/empty_hint.dart';
 import '../../shared/format.dart';
 import '../../shared/transport.dart';
 import '../favorites/favorites_controller.dart';
@@ -158,9 +159,10 @@ class _ArrivalsSheetState extends State<ArrivalsSheet> {
                 ),
               if (_loading) const LinearProgressIndicator(minHeight: 2),
               if (_arrivals.isEmpty && !_loading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: Text('По этой остановке пока нет прогноза'),
+                const EmptyHint(
+                  icon: Icons.schedule,
+                  title: 'Прогноза пока нет',
+                  body: 'Если фид молчит, время появится по расписанию, как только оно загрузится. Потяните экран вниз или обновите карту.',
                 ),
               for (final arrival in _arrivals)
                 _ArrivalTile(
@@ -204,7 +206,7 @@ class _ArrivalTile extends StatelessWidget {
       padding: const EdgeInsets.only(top: 12),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: const Color(0xFFF7F8FA),
+          color: Color.alphaBlend(context.transit.ink.withValues(alpha: 0.06), context.transit.card),
           borderRadius: BorderRadius.circular(14),
         ),
         child: Padding(
@@ -216,10 +218,15 @@ class _ArrivalTile extends StatelessWidget {
                 children: [
                   _RouteBadge(label: arrival.routeShortName, color: color),
                   const SizedBox(width: 8),
-                  Icon(transportIcon(arrival.transportType), size: 16, color: mutedColor),
+                  Icon(transportIcon(arrival.transportType), size: 16, color: context.transit.muted),
                   const SizedBox(width: 4),
-                  Text(transportLabel(arrival.transportType), style: const TextStyle(color: mutedColor)),
-                  const Spacer(),
+                  Flexible(
+                    child: Text(
+                      transportLabel(arrival.transportType),
+                      style: TextStyle(color: context.transit.muted),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Text(
                     formatEta(eta),
                     style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
@@ -232,18 +239,18 @@ class _ArrivalTile extends StatelessWidget {
               if (timetable)
                 Text(
                   'по расписанию${arrival.observedAt == null ? '' : ' · ${formatClock(arrival.observedAt!)}'}',
-                  style: const TextStyle(color: Color(0xFF3E2A12), fontWeight: FontWeight.w700),
+                  style: TextStyle(color: context.transit.warning, fontWeight: FontWeight.w700),
                 )
               else if (age != null)
                 FreshnessBadge(freshness: freshness, age: age)
               else
-                const Text('Нет отметки времени', style: TextStyle(color: mutedColor)),
+                Text('Нет отметки времени', style: TextStyle(color: context.transit.muted)),
               if (!policy.isReliable(freshness) && arrival.uncertaintySeconds > 0 && eta != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(
                     formatUncertainty(arrival.uncertaintySeconds),
-                    style: const TextStyle(color: mutedColor),
+                    style: TextStyle(color: context.transit.muted),
                   ),
                 ),
               if (arrival.message != null && !(timetable && arrival.message == 'по расписанию'))

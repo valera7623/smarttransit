@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import socket
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -20,8 +22,9 @@ from app.core.freshness import classify, is_reliable, should_publish, uncertaint
 from app.domain.geometry import haversine
 from app.domain.transit import TransitGraph
 from app.schemas.dto import ArrivalOut, VehicleOut, VehicleSnapshot
+from app.services.alerts import FeedAlerter
 from app.services.feed_quality import disappearance_notice, log_feed_quality, measure_feed
-from app.services.live import CHANNEL, SNAPSHOT_KEY
+from app.services.live import CHANNEL, SNAPSHOT_KEY, claim_feed_leader
 from app.services.predictions import unavailable_arrivals
 
 log = logging.getLogger(__name__)
@@ -267,6 +270,8 @@ class SpbFeed:
         self._online: int | None = None
         self._peak: int | None = None
         self._notice: str | None = None
+        self._holder = f"{socket.gethostname()}:{os.getpid()}"
+        self._alerts = FeedAlerter()
 
     def stop(self) -> None:
         self._stop.set()
@@ -294,6 +299,10 @@ class SpbFeed:
                 continue
 
     async def _tick(self) -> None:
+        # Второй процесс с тем же Redis не должен опрашивать портал параллельно.
+        if not await claim_feed_leader(self.redis, self._holder):
+            log.info("feed poll skipped, leader is another instance")
+            return
         now = datetime.now(timezone.utc)
         degraded = False
         message = None
@@ -325,6 +334,7 @@ class SpbFeed:
             notice=self._notice,
         )
         log_feed_quality(feed_status)
+        await self._alerts.observe(feed_status)
         snapshot = snapshot.model_copy(update={"feed": feed_status})
         raw = snapshot.model_dump_json()
         await self.redis.set(SNAPSHOT_KEY, raw)

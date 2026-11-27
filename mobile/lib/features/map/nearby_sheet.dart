@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/clock.dart';
 import '../../core/freshness/freshness.dart';
 import '../../core/theme.dart';
+import '../../shared/empty_hint.dart';
 import '../../shared/format.dart';
 import '../arrivals/arrivals_sheet.dart';
 import '../arrivals/freshness_badge.dart';
@@ -32,7 +33,11 @@ class NearbySheet extends StatelessWidget {
         boxShadow: [BoxShadow(color: Color(0x1A000000), blurRadius: 16, offset: Offset(0, -4))],
       ),
       child: RefreshIndicator(
-        onRefresh: () => context.read<StopsController>().loadNearby(stops.center),
+        onRefresh: () async {
+          await context.read<RealtimeController>().refreshNow();
+          if (!context.mounted) return;
+          await context.read<StopsController>().loadNearby(stops.center);
+        },
         child: ListView.separated(
           controller: scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
@@ -40,19 +45,17 @@ class NearbySheet extends StatelessWidget {
           itemCount: count,
           separatorBuilder: (_, index) => index == 0
               ? const SizedBox(height: 8)
-              : const Divider(height: 1, color: Color(0xFFE7EBF0)),
+              : Divider(height: 1, color: context.transit.ink.withValues(alpha: 0.12)),
           itemBuilder: (context, index) {
             if (index == 0) {
               return _Header(loading: stops.loading, error: stops.error);
             }
             if (stops.nearby.isEmpty) {
               if (stops.loading) return const SizedBox(height: 24);
-              return const Padding(
-                padding: EdgeInsets.symmetric(vertical: 28),
-                child: Text(
-                  'Рядом нет остановок. Сдвиньте карту или вернитесь к демо-маршрутам.',
-                  style: TextStyle(color: mutedColor, height: 1.35),
-                ),
+              return const EmptyHint(
+                icon: Icons.place_outlined,
+                title: 'Остановок рядом нет',
+                body: 'Сдвиньте карту или нажмите компас, чтобы вернуться к центру города. Потяните список вниз, чтобы запросить данные ещё раз.',
               );
             }
             final stop = stops.nearby[index - 1];
@@ -86,17 +89,17 @@ class _Header extends StatelessWidget {
             height: 4,
             margin: const EdgeInsets.only(bottom: 12),
             decoration: BoxDecoration(
-              color: const Color(0xFFE1E5EB),
+              color: context.transit.ink.withValues(alpha: 0.28),
               borderRadius: BorderRadius.circular(99),
             ),
           ),
         ),
         const Text('Остановки рядом', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-        const Text('Карта © OpenStreetMap', style: TextStyle(color: mutedColor, fontSize: 11)),
+        Text('Карта © OpenStreetMap', style: TextStyle(color: context.transit.muted, fontSize: 11)),
         if (context.watch<RealtimeController>().attribution.isNotEmpty)
           Text(
             context.watch<RealtimeController>().attribution,
-            style: const TextStyle(color: mutedColor, fontSize: 11),
+            style: TextStyle(color: context.transit.muted, fontSize: 11),
           ),
         const SizedBox(height: 8),
         const Wrap(
@@ -113,7 +116,7 @@ class _Header extends StatelessWidget {
         if (error != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(error!, style: const TextStyle(color: Color(0xFF8D6A2F))),
+            child: Text(error!, style: TextStyle(color: context.transit.warning)),
           ),
       ],
     );
@@ -136,7 +139,7 @@ class _LegendDot extends StatelessWidget {
           decoration: BoxDecoration(color: freshnessColor(freshness), shape: BoxShape.circle),
         ),
         const SizedBox(width: 4),
-        Text(freshnessLabel(freshness), style: const TextStyle(fontSize: 11, color: mutedColor)),
+        Text(freshnessLabel(freshness), style: TextStyle(fontSize: 11, color: context.transit.muted)),
       ],
     );
   }
@@ -204,10 +207,10 @@ class _StopSummary extends StatelessWidget {
       children: [
         Text(stop.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
         if (distance.isNotEmpty)
-          Text(distance, style: const TextStyle(color: mutedColor, fontSize: 13)),
+          Text(distance, style: TextStyle(color: context.transit.muted, fontSize: 13)),
         const SizedBox(height: 6),
         if (preview == null)
-          const Text('Нет прогноза', style: TextStyle(color: mutedColor))
+          Text('Нет прогноза', style: TextStyle(color: context.transit.muted))
         else
           _Preview(arrival: preview!, now: now, policy: policy),
       ],
@@ -243,7 +246,7 @@ class _Preview extends StatelessWidget {
           const SizedBox(height: 4),
           FreshnessBadge(freshness: freshness, age: age),
         ] else if (arrival.message != null)
-          Text(arrival.message!, style: const TextStyle(color: mutedColor, fontSize: 12)),
+          Text(arrival.message!, style: TextStyle(color: context.transit.muted, fontSize: 12)),
       ],
     );
   }

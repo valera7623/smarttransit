@@ -15,7 +15,11 @@ router = APIRouter(tags=["realtime"])
 
 @router.websocket("/ws/vehicles")
 async def vehicles_socket(websocket: WebSocket) -> None:
-    """Снимок раз в секунду через Redis pub/sub и heartbeat, если поток замолчал."""
+    """Каждый инстанс API подписан на один канал Redis.
+
+    Опрос портала пишет снимок и публикует его один раз. Клиент получает
+    обновление независимо от того, к какой реплике его привёл балансировщик.
+    """
     await websocket.accept()
     redis = websocket.app.state.redis
     city = websocket.query_params.get("city") or primary_city()

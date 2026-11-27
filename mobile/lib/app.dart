@@ -15,6 +15,7 @@ import 'features/map/map_page.dart';
 import 'features/settings/arrivals_board.dart';
 import 'features/settings/city_controller.dart';
 import 'features/settings/display_settings.dart';
+import 'features/settings/onboarding_copy.dart';
 import 'features/stops/stops_controller.dart';
 import 'features/trip/schedule_notice.dart';
 import 'features/trip/trip_controller.dart';
@@ -129,7 +130,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           AccountPage(),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: MediaQuery.textScalerOf(context).clamp(minScaleFactor: 1, maxScaleFactor: 1.3),
+        ),
+        child: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (value) => setState(() => _index = value),
         destinations: const [
@@ -154,6 +159,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             label: 'Аккаунт',
           ),
         ],
+        ),
       ),
     );
   }
@@ -174,12 +180,7 @@ class _Onboarding extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('На карте видно, насколько свежие координаты. Серый маркер — последняя точка, не живая машина.'),
-            const SizedBox(height: 8),
-            const Text('Поездка предлагает несколько вариантов: быстрее, надёжнее или с меньшим числом пересадок.'),
-            const SizedBox(height: 8),
-            const Text('Избранные остановки попадают в виджет на рабочий стол. Крупный шрифт берётся из настроек телефона.'),
-            const SizedBox(height: 12),
+            const OnboardingCopy(),
             const Text('Город', style: TextStyle(fontWeight: FontWeight.w800)),
             Wrap(
               spacing: 8,

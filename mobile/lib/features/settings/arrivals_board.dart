@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:home_widget/home_widget.dart';
 
+import '../../core/config.dart';
 import '../../core/network/api_client.dart';
 import '../favorites/favorites_controller.dart';
 import '../stops/stop.dart';
@@ -36,10 +39,21 @@ Future<void> refreshArrivalsBoard({
   final title = chosen.isEmpty ? 'SmartTransit' : 'Ближайшие прибытия';
   final body = lines.isEmpty ? 'Добавьте остановку в избранное' : lines.join('\n');
   try {
+    // iOS-виджет читает ту же группу и сам повторяет запрос, пока приложение закрыто.
+    await HomeWidget.setAppGroupId('group.ru.smarttransit.smartTransit');
     await HomeWidget.saveWidgetData<String>('widget_title', title);
     await HomeWidget.saveWidgetData<String>('widget_body', body);
+    await HomeWidget.saveWidgetData<String>('widget_api_base', AppConfig.apiRoot);
+    await HomeWidget.saveWidgetData<String>('widget_city', api.city);
+    await HomeWidget.saveWidgetData<String>(
+      'widget_stops',
+      jsonEncode([
+        for (final stop in chosen) {'id': stop.id, 'name': stop.name},
+      ]),
+    );
     await HomeWidget.updateWidget(
       androidName: 'ArrivalsWidgetProvider',
+      iOSName: 'ArrivalsWidget',
       qualifiedAndroidName: 'ru.smarttransit.smart_transit.ArrivalsWidgetProvider',
     );
   } catch (_) {}

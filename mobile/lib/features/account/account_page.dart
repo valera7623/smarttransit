@@ -62,7 +62,7 @@ class _AccountPageState extends State<AccountPage> {
             if (session.createdAt != null)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: Text('С нами с ${_day(session.createdAt!)}', style: const TextStyle(color: mutedColor)),
+                child: Text('С нами с ${_day(session.createdAt!)}', style: TextStyle(color: context.transit.muted)),
               ),
             const SizedBox(height: 8),
             const Text('Остановки, маршруты и поездки хранятся в аккаунте и подтягиваются на новом телефоне.'),
@@ -279,17 +279,17 @@ class _FeedSummary extends StatelessWidget {
         if (notice != null)
           Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: Text(notice, style: const TextStyle(color: Color(0xFF8D6A2F))),
+            child: Text(notice, style: TextStyle(color: context.transit.warning)),
           ),
         if (link.link == LinkStatus.offline)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text('Нет сети. Это последняя сохранённая сводка.', style: TextStyle(color: Color(0xFF8D6A2F))),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('Нет сети. Это последняя сохранённая сводка.', style: TextStyle(color: context.transit.warning)),
           ),
         if (link.degraded && link.degradedMessage != null)
           Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: Text(link.degradedMessage!, style: const TextStyle(color: Color(0xFF8D6A2F))),
+            child: Text(link.degradedMessage!, style: TextStyle(color: context.transit.warning)),
           ),
       ],
     );

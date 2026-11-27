@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/theme.dart';
+import '../../shared/empty_hint.dart';
 import '../favorites/favorites_controller.dart';
 import '../stops/stop.dart';
 import 'itinerary.dart';
@@ -99,25 +100,21 @@ class _TripPageState extends State<TripPage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
           if (context.watch<ScheduleNotice>().visible)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                context.watch<ScheduleNotice>().current.message,
-                style: TextStyle(color: context.transit.warning, height: 1.35),
-              ),
+            EmptyHint(
+              icon: Icons.schedule,
+              title: 'Расписание ещё грузится',
+              body: '${context.watch<ScheduleNotice>().current.message} Поездку уже можно строить: где нет живого прогноза, время появится по расписанию.',
             ),
-          if (_plans.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                'Несколько вариантов появятся после построения: быстрее, надёжнее и с меньшим числом пересадок.',
-                style: TextStyle(color: context.transit.muted, height: 1.35),
-              ),
+          if (_plans.isEmpty && !context.watch<ScheduleNotice>().visible)
+            const EmptyHint(
+              icon: Icons.alt_route,
+              title: 'Маршрут ещё не построен',
+              body: 'Выберите остановки «откуда» и «куда». Появятся варианты: быстрее, надёжнее и с меньшим числом пересадок.',
             ),
           if (trip.error != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: Text(trip.error!, style: const TextStyle(color: Color(0xFF8D6A2F))),
+              child: Text(trip.error!, style: TextStyle(color: context.transit.warning)),
             ),
           if (trip.riding)
             Align(
@@ -127,7 +124,7 @@ class _TripPageState extends State<TripPage> {
           if (trip.riding && trip.distanceM != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: Text('До конца участка ${trip.distanceM!.round()} м', style: const TextStyle(color: mutedColor)),
+              child: Text('До конца участка ${trip.distanceM!.round()} м', style: TextStyle(color: context.transit.muted)),
             ),
           if (trip.riding && trip.warning != null)
             Container(
@@ -178,7 +175,7 @@ class _TripPageState extends State<TripPage> {
           if (_error != null)
             Padding(
               padding: const EdgeInsets.only(top: 12),
-              child: Text(_error!, style: const TextStyle(color: Color(0xFF8D6A2F))),
+              child: Text(_error!, style: TextStyle(color: context.transit.warning)),
             ),
           for (final plan in _plans)
             _PlanCard(plan: plan, origin: _fromStop, destination: _toStop),
@@ -317,14 +314,14 @@ class _PlanCard extends StatelessWidget {
             for (final leg in plan.legs)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(leg.instruction, style: const TextStyle(color: mutedColor)),
+                child: Text(leg.instruction, style: TextStyle(color: context.transit.muted)),
               ),
             if (plan.legs.any((leg) => leg.mode == 'walk' && leg.approximate))
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   'Пеший участок показан по прямой: сервис маршрутов не ответил.',
-                  style: TextStyle(color: mutedColor, fontSize: 12),
+                  style: TextStyle(color: context.transit.muted, fontSize: 12),
                 ),
               ),
             Align(

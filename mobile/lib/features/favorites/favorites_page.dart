@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme.dart';
+import '../../shared/empty_hint.dart';
 import '../../shared/transport.dart';
 import '../account/auth_controller.dart';
 import '../arrivals/arrivals_sheet.dart';
@@ -61,7 +62,7 @@ class _Notice extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: Text(text, style: const TextStyle(color: Color(0xFF8D6A2F))),
+      child: Text(text, style: TextStyle(color: context.transit.warning)),
     );
   }
 }
@@ -81,9 +82,10 @@ class _StopList extends StatelessWidget {
         children: [
           if (favorites.loading && favorites.stops.isEmpty) const LinearProgressIndicator(minHeight: 2),
           if (!favorites.loading && favorites.stops.isEmpty)
-            const Text(
-              'Отмечайте остановки звёздочкой на карте. Список останется на телефоне и уйдёт в аккаунт, когда появится сеть.',
-              style: TextStyle(color: mutedColor, fontSize: 16, height: 1.4),
+            const EmptyHint(
+              icon: Icons.star_border,
+              title: 'Избранных остановок нет',
+              body: 'Откройте остановку на карте и нажмите звёздочку. Она появится здесь и в виджете на рабочем столе.',
             ),
           for (final stop in favorites.stops) _StopTile(stop: stop),
         ],
@@ -127,7 +129,7 @@ class _StopTile extends StatelessWidget {
                       const SizedBox(height: 4),
                       Text(
                         preview == null ? 'Прогноз появится, когда будут координаты' : '${preview.routeShortName} · ${preview.headsign}',
-                        style: const TextStyle(color: mutedColor),
+                        style: TextStyle(color: context.transit.muted),
                       ),
                     ],
                   ),
@@ -160,9 +162,10 @@ class _RouteList extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           if (favorites.routes.isEmpty)
-            const Text(
-              'Маршрут сохраняется звёздочкой в карточке машины.',
-              style: TextStyle(color: mutedColor, fontSize: 16, height: 1.4),
+            const EmptyHint(
+              icon: Icons.alt_route,
+              title: 'Маршрутов нет',
+              body: 'Звёздочка в карточке машины на карте сохраняет маршрут сюда.',
             ),
           for (final route in favorites.routes)
             _Card(
@@ -197,9 +200,10 @@ class _TripList extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
           if (favorites.trips.isEmpty)
-            const Text(
-              'Готовую поездку можно сохранить на вкладке «Поездка».',
-              style: TextStyle(color: mutedColor, fontSize: 16, height: 1.4),
+            const EmptyHint(
+              icon: Icons.route,
+              title: 'Поездок нет',
+              body: 'Постройте маршрут на вкладке «Поездка» и сохраните его. Он останется, даже если фид на время пропадёт.',
             ),
           for (final trip in favorites.trips)
             _Card(
@@ -238,7 +242,7 @@ class _Card extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
           child: Row(
             children: [
-              Icon(icon, color: const Color(0xFF152033)),
+              Icon(icon, color: context.transit.ink),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -246,7 +250,7 @@ class _Card extends StatelessWidget {
                   children: [
                     Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                     const SizedBox(height: 4),
-                    Text(subtitle, style: const TextStyle(color: mutedColor)),
+                    Text(subtitle, style: TextStyle(color: context.transit.muted)),
                   ],
                 ),
               ),

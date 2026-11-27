@@ -9,11 +9,13 @@ import '../../core/clock.dart';
 import '../../core/config.dart';
 import '../../core/freshness/freshness.dart';
 import '../../core/location/location_service.dart';
+import '../../core/theme.dart';
 import '../../shared/connection_banner.dart';
 import '../arrivals/arrivals_sheet.dart';
 import '../routes/transit_route.dart';
 import '../stops/stop.dart';
 import '../stops/stops_controller.dart';
+import '../trip/schedule_notice.dart';
 import '../trip/trip_controller.dart';
 import '../vehicles/realtime_controller.dart';
 import '../vehicles/vehicle.dart';
@@ -62,6 +64,20 @@ class _MapPageState extends State<MapPage> {
       if (!mounted) return;
       context.read<StopsController>().loadNearby(camera.center);
     });
+  }
+
+  Future<void> _refreshFeed() async {
+    final realtime = context.read<RealtimeController>();
+    final stops = context.read<StopsController>();
+    final ok = await realtime.refreshNow();
+    if (!mounted) return;
+    await stops.loadNearby(stops.center);
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось обновить фид. На карте последние данные.')),
+      );
+    }
   }
 
   Future<void> _locate() async {
@@ -190,12 +206,26 @@ class _MapPageState extends State<MapPage> {
           top: 120,
           child: Column(
             children: [
+              _MapButton(
+                icon: Icons.refresh,
+                tooltip: 'Обновить данные',
+                busy: realtime.refreshing,
+                onPressed: realtime.refreshing ? null : _refreshFeed,
+              ),
+              const SizedBox(height: 8),
               _MapButton(icon: Icons.my_location, tooltip: 'Моё местоположение', onPressed: _locate),
               const SizedBox(height: 8),
               _MapButton(icon: Icons.explore_outlined, tooltip: 'Центр города', onPressed: _demoCity),
             ],
           ),
         ),
+        if (vehicles.isEmpty && realtime.link != LinkStatus.reconnecting)
+          const Positioned(
+            left: 12,
+            right: 76,
+            top: 168,
+            child: _QuietMap(),
+          ),
         if (selected != null)
           Positioned(
             left: 12,
@@ -268,20 +298,60 @@ class _MapPageState extends State<MapPage> {
   }
 }
 
-class _MapButton extends StatelessWidget {
-  const _MapButton({required this.icon, required this.tooltip, required this.onPressed});
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onPressed;
+class _QuietMap extends StatelessWidget {
+  const _QuietMap();
 
   @override
   Widget build(BuildContext context) {
+    final link = context.watch<RealtimeController>();
+    final schedule = context.watch<ScheduleNotice>();
+    final palette = context.transit;
+    final feedDown = link.degraded || link.link == LinkStatus.offline;
+    final scheduleLine = schedule.visible ? ' ${schedule.current.message}' : '';
     return Material(
-      color: Colors.white,
+      color: palette.card.withValues(alpha: 0.96),
+      elevation: 2,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Text(
+          feedDown
+              ? 'Машин на карте нет. Фид не отвечает, время прибытия можно смотреть по расписанию.$scheduleLine'
+              : 'Рядом нет машин. Нажмите обновление или сдвиньте карту.$scheduleLine',
+          style: TextStyle(color: palette.ink, height: 1.3, fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+  }
+}
+
+class _MapButton extends StatelessWidget {
+  const _MapButton({required this.icon, required this.tooltip, required this.onPressed, this.busy = false});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.transit;
+    return Material(
+      color: palette.card,
       elevation: 2,
       shape: const CircleBorder(),
-      child: IconButton(tooltip: tooltip, onPressed: onPressed, icon: Icon(icon)),
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        color: palette.ink,
+        icon: busy
+            ? SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2, color: palette.ink),
+              )
+            : Icon(icon),
+      ),
     );
   }
 }

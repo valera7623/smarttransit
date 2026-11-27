@@ -6,6 +6,7 @@ import '../core/freshness/freshness.dart';
 import '../core/theme.dart';
 import 'format.dart';
 import '../features/arrivals/freshness_badge.dart';
+import '../features/trip/schedule_notice.dart';
 import '../features/vehicles/realtime_controller.dart';
 
 class ConnectionBanner extends StatelessWidget {
@@ -22,6 +23,11 @@ class ConnectionBanner extends StatelessWidget {
         _StatusPill(color: glance.color, label: glance.title),
         const SizedBox(height: 8),
         _Detail(text: glance.detail, warning: glance.warning),
+        if (context.watch<ScheduleNotice>().visible)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: _Detail(text: context.watch<ScheduleNotice>().current.message, warning: true),
+          ),
       ],
     );
   }
@@ -52,11 +58,13 @@ class ConnectionBanner extends StatelessWidget {
         warning: true,
       );
     }
-    if (link.degraded && online == 0) {
+    final degradedText = link.degradedMessage ?? link.feed?.message;
+    if (link.degraded && degradedText != null) {
+      final lost = online == 0 || degradedText.contains('недоступен');
       return _Glance(
         color: freshnessColor(Freshness.lost),
-        title: 'Фид недоступен',
-        detail: link.degradedMessage ?? link.feed?.message ?? 'Живой фид не отвечает. $summary',
+        title: lost ? 'Фид недоступен' : 'Фид задерживается',
+        detail: '$degradedText. $summary',
         warning: true,
       );
     }

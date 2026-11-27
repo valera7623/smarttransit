@@ -1,0 +1,32 @@
+name: mobile-e2e
+
+# Отдельный прогон, чтобы долгий эмулятор не задерживал analyze и unit-тесты.
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.0"
+          channel: stable
+          cache: true
+      - name: Dependencies
+        working-directory: mobile
+        run: flutter pub get
+      - name: Map flow on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: cd mobile && flutter test integration_test/map_flow_test.dart

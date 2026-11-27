@@ -1,7 +1,8 @@
 from datetime import date, timedelta
 
 from app.schemas.dto import ArrivalOut
-from app.services.feed_quality import disappearance_notice, feed_is_degraded, measure_feed
+from app.services.feed_quality import alert_events, disappearance_notice, feed_is_degraded, measure_feed
+from app.services.live import claim_feed_leader, outage_overlay, runs_ingest
 from app.services.schedule import (
     blend_arrivals,
     next_departures,
@@ -34,6 +35,55 @@ def test_stale_or_empty_feed_raises_an_alert() -> None:
     assert feed_is_degraded(fresh) is False
     assert feed_is_degraded(stale) is True
     assert feed_is_degraded(empty) is True
+
+
+def test_roles_keep_a_single_feed_poller() -> None:
+    assert runs_ingest("all")
+    assert runs_ingest("worker")
+    assert not runs_ingest("api")
+
+
+def test_long_silence_switches_to_the_timetable_message() -> None:
+    delayed, delayed_text = outage_overlay(50, None)
+    lost, lost_text = outage_overlay(180, None)
+    quiet, quiet_text = outage_overlay(10, None)
+    assert delayed and "задерживается" in (delayed_text or "")
+    assert lost and "расписанию" in (lost_text or "")
+    assert quiet is False and quiet_text is None
+
+
+def test_alerts_fire_on_degradation_and_recovery() -> None:
+    now = utc(100)
+    healthy = measure_feed([make_vehicle(now - timedelta(seconds=8))], routes_total=4, now=now)
+    silent = measure_feed([], routes_total=4, now=now, degraded=True, message="фид молчит")
+    assert alert_events(healthy, healthy) == []
+    assert "feed_degraded" in alert_events(healthy, silent)
+    assert alert_events(silent, healthy) == ["feed_recovered"]
+
+
+def test_only_one_instance_owns_the_feed_lock() -> None:
+    import asyncio
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.values: dict[str, str] = {}
+
+        async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None):
+            if nx and key in self.values:
+                return None
+            self.values[key] = value
+            return True
+
+        async def get(self, key: str):
+            return self.values.get(key)
+
+        async def expire(self, key: str, ttl: int) -> bool:
+            return key in self.values
+
+    redis = FakeRedis()
+    assert asyncio.run(claim_feed_leader(redis, "a")) is True
+    assert asyncio.run(claim_feed_leader(redis, "b")) is False
+    assert asyncio.run(claim_feed_leader(redis, "a")) is True
 
 
 def test_mass_disappearance_is_logged_only_for_a_sharp_drop() -> None:

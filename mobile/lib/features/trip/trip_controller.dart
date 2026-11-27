@@ -5,6 +5,7 @@ import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:geolocator/geolocator.dart';
 
 import 'itinerary.dart';
+import 'live_activity.dart';
 import 'trip_persistence.dart';
 import 'trip_service.dart';
 
@@ -40,6 +41,7 @@ class TripController extends ChangeNotifier {
       if (!started) error = 'Фоновая поездка не запустилась';
     }
     notifyListeners();
+    _syncLiveActivity();
   }
 
   /// Если сервис умер, пока приложение было свёрнуто, поднимаем его снова.
@@ -101,6 +103,7 @@ class TripController extends ChangeNotifier {
       return error;
     }
     notifyListeners();
+    _syncLiveActivity();
     return null;
   }
 
@@ -116,6 +119,7 @@ class TripController extends ChangeNotifier {
     _updates = null;
     _iosPositions = null;
     notifyListeners();
+    await TripLiveActivity.end();
   }
 
   void _watchIos() {
@@ -147,6 +151,7 @@ class TripController extends ChangeNotifier {
       _iosPositions?.cancel();
       _iosPositions = null;
       notifyListeners();
+      unawaited(TripLiveActivity.end());
       return;
     }
     if (event['error'] is String) error = event['error'] as String;
@@ -154,6 +159,14 @@ class TripController extends ChangeNotifier {
     warning = event['warning'] as String?;
     if (event['distanceM'] is num) distanceM = (event['distanceM'] as num).toDouble();
     notifyListeners();
+    _syncLiveActivity();
+  }
+
+  void _syncLiveActivity() {
+    if (!riding) return;
+    final title = warning ?? leg?.instruction ?? 'Я в пути';
+    final detail = distanceM == null ? 'Следим за поездкой' : 'До конца участка ${distanceM!.round()} м';
+    unawaited(TripLiveActivity.show(title: title, detail: detail));
   }
 
   @override
