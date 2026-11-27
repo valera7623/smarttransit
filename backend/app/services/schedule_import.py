@@ -1,0 +1,277 @@
+"""Один проход по GTFS: календарь и отправления, без замены каталога маршрутов.
+
+Полный stop_times не держим в памяти. Пачки сливаются в Postgres, повторный
+запуск дополняет уже записанные минуты.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import zipfile
+from datetime import date
+
+from sqlalchemy import text
+
+from app.core.db import SessionLocal
+from app.services.schedule import clear_calendar_cache, parse_gtfs_clock, parse_gtfs_date, weekday_mask
+
+log = logging.getLogger(__name__)
+
+_UPSERT = text(
+    """
+    INSERT INTO scheduled_calls (route_id, stop_id, service_id, departures)
+    VALUES (:route_id, :stop_id, :service_id, CAST(:departures AS integer[]))
+    ON CONFLICT (route_id, stop_id, service_id) DO UPDATE
+    SET departures = (
+        SELECT ARRAY(
+            SELECT DISTINCT value
+            FROM unnest(scheduled_calls.departures || EXCLUDED.departures) AS value
+            ORDER BY value
+        )
+    )
+    """
+)
+
+
+async def ensure_schedule_tables() -> None:
+    async with SessionLocal() as session:
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS service_days (
+                    service_id TEXT PRIMARY KEY,
+                    weekdays SMALLINT NOT NULL,
+                    start_date DATE NOT NULL,
+                    end_date DATE NOT NULL
+                )
+                """
+            )
+        )
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS service_exceptions (
+                    service_id TEXT NOT NULL,
+                    on_date DATE NOT NULL,
+                    added BOOLEAN NOT NULL,
+                    PRIMARY KEY (service_id, on_date)
+                )
+                """
+            )
+        )
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_calls (
+                    route_id SMALLINT NOT NULL,
+                    stop_id INTEGER NOT NULL,
+                    service_id TEXT NOT NULL,
+                    departures INTEGER[] NOT NULL,
+                    PRIMARY KEY (route_id, stop_id, service_id)
+                )
+                """
+            )
+        )
+        await session.execute(text("CREATE INDEX IF NOT EXISTS scheduled_calls_stop_idx ON scheduled_calls (stop_id)"))
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS app_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+        )
+        await session.commit()
+
+
+async def schedule_is_ready() -> bool:
+    try:
+        async with SessionLocal() as session:
+            value = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule'"))
+        return value == "ready"
+    except Exception:
+        return False
+
+
+async def import_schedule(payload: bytes) -> None:
+    async with SessionLocal() as session:
+        routes = {
+            row["gtfs_id"]: int(row["id"])
+            for row in (await session.execute(text("SELECT id, gtfs_id FROM routes WHERE gtfs_id IS NOT NULL"))).mappings()
+        }
+        stops = {
+            row["gtfs_id"]: int(row["id"])
+            for row in (await session.execute(text("SELECT id, gtfs_id FROM stops WHERE gtfs_id IS NOT NULL"))).mappings()
+        }
+    if len(routes) < 10 or len(stops) < 10:
+        log.info("schedule import skipped: catalog is not ready")
+        return
+    log.info("schedule import started")
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        await _store_calendar(archive, routes)
+        await _store_calls(archive, routes, stops)
+    async with SessionLocal() as session:
+        await session.execute(
+            text(
+                """
+                INSERT INTO app_meta (key, value) VALUES ('schedule', 'ready')
+                ON CONFLICT (key) DO UPDATE SET value = 'ready'
+                """
+            )
+        )
+        await session.commit()
+    clear_calendar_cache()
+    log.info("schedule import finished")
+
+
+async def _store_calendar(archive: zipfile.ZipFile, routes: dict[str, int]) -> None:
+    names = set(archive.namelist())
+    services: dict[str, tuple[int, date, date]] = {}
+    if "calendar.txt" in names:
+        for row in _csv(archive, "calendar.txt"):
+            service_id = row.get("service_id", "").strip()
+            start = parse_gtfs_date(row.get("start_date", ""))
+            end = parse_gtfs_date(row.get("end_date", ""))
+            if not service_id or start is None or end is None:
+                continue
+            services[service_id] = (
+                weekday_mask(
+                    row.get("monday", "0"),
+                    row.get("tuesday", "0"),
+                    row.get("wednesday", "0"),
+                    row.get("thursday", "0"),
+                    row.get("friday", "0"),
+                    row.get("saturday", "0"),
+                    row.get("sunday", "0"),
+                ),
+                start,
+                end,
+            )
+    added: list[tuple[str, date]] = []
+    removed: list[tuple[str, date]] = []
+    if "calendar_dates.txt" in names:
+        for row in _csv(archive, "calendar_dates.txt"):
+            service_id = row.get("service_id", "").strip()
+            day = parse_gtfs_date(row.get("date", ""))
+            if not service_id or day is None:
+                continue
+            if row.get("exception_type", "").strip() == "1":
+                added.append((service_id, day))
+                services.setdefault(service_id, (0, day, day))
+            elif row.get("exception_type", "").strip() == "2":
+                removed.append((service_id, day))
+    # Рейсы без календаря не выкидываем: иначе запасной прогноз молчит весь день.
+    seen = _service_ids(archive, routes)
+    for service_id in seen:
+        services.setdefault(service_id, (127, date(2000, 1, 1), date(2100, 1, 1)))
+    async with SessionLocal() as session:
+        await session.execute(text("DELETE FROM service_exceptions"))
+        await session.execute(text("DELETE FROM service_days"))
+        if services:
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO service_days (service_id, weekdays, start_date, end_date)
+                    VALUES (:service_id, :weekdays, :start_date, :end_date)
+                    """
+                ),
+                [
+                    {"service_id": service_id, "weekdays": weekdays, "start_date": start, "end_date": end}
+                    for service_id, (weekdays, start, end) in services.items()
+                ],
+            )
+        if added or removed:
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO service_exceptions (service_id, on_date, added)
+                    VALUES (:service_id, :on_date, :added)
+                    ON CONFLICT (service_id, on_date) DO UPDATE SET added = EXCLUDED.added
+                    """
+                ),
+                [
+                    {"service_id": service_id, "on_date": day, "added": True}
+                    for service_id, day in added
+                ]
+                + [
+                    {"service_id": service_id, "on_date": day, "added": False}
+                    for service_id, day in removed
+                ],
+            )
+        await session.commit()
+
+
+def _service_ids(archive: zipfile.ZipFile, routes: dict[str, int]) -> set[str]:
+    found: set[str] = set()
+    if "trips.txt" not in archive.namelist():
+        return found
+    for row in _csv(archive, "trips.txt"):
+        if row.get("route_id", "").strip() not in routes:
+            continue
+        service_id = row.get("service_id", "").strip()
+        if service_id:
+            found.add(service_id)
+    return found
+
+
+async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: dict[str, int]) -> None:
+    if "trips.txt" not in archive.namelist() or "stop_times.txt" not in archive.namelist():
+        log.warning("gtfs has no trips or stop_times")
+        return
+    trips: dict[str, tuple[int, str]] = {}
+    for row in _csv(archive, "trips.txt"):
+        route_id = routes.get(row.get("route_id", "").strip())
+        trip_id = row.get("trip_id", "").strip()
+        service_id = row.get("service_id", "").strip()
+        if route_id is None or not trip_id or not service_id:
+            continue
+        trips[trip_id] = (route_id, service_id)
+    batch: dict[tuple[int, int, str], set[int]] = {}
+    seen = 0
+    for row in _csv(archive, "stop_times.txt"):
+        trip = trips.get(row.get("trip_id", "").strip())
+        stop_id = stops.get(row.get("stop_id", "").strip())
+        if trip is None or stop_id is None:
+            continue
+        clock = parse_gtfs_clock(row.get("departure_time") or row.get("arrival_time") or "")
+        if clock is None:
+            continue
+        route_id, service_id = trip
+        batch.setdefault((route_id, stop_id, service_id), set()).add(clock)
+        seen += 1
+        if len(batch) >= 4000:
+            await _flush(batch)
+            batch = {}
+        if seen % 500_000 == 0:
+            log.info("schedule rows read: %s", seen)
+    await _flush(batch)
+    log.info("schedule rows kept: %s", seen)
+
+
+async def _flush(batch: dict[tuple[int, int, str], set[int]]) -> None:
+    if not batch:
+        return
+    async with SessionLocal() as session:
+        await session.execute(
+            _UPSERT,
+            [
+                {
+                    "route_id": route_id,
+                    "stop_id": stop_id,
+                    "service_id": service_id,
+                    "departures": "{" + ",".join(str(item) for item in sorted(times)) + "}",
+                }
+                for (route_id, stop_id, service_id), times in batch.items()
+            ],
+        )
+        await session.commit()
+
+
+def _csv(archive: zipfile.ZipFile, name: str):
+    import csv
+
+    with archive.open(name) as raw:
+        yield from csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""))

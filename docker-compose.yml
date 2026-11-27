@@ -1,0 +1,74 @@
+name: smarttransit
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: smarttransit
+      POSTGRES_PASSWORD: smarttransit
+      POSTGRES_DB: smarttransit
+    ports:
+      # На хосте часто уже слушает локальный Postgres, поэтому наружу отдаём 5433.
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smarttransit -d smarttransit"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  smarttransit-redis:
+    image: redis:7-alpine
+    hostname: smarttransit-redis
+    # Иначе Redis принимает только localhost, и бэкенд из соседнего контейнера получает DENIED.
+    command: ["redis-server", "--protected-mode", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - gtfs-cache:/var/cache/gtfs
+    environment:
+      DATABASE_URL: postgresql+asyncpg://smarttransit:smarttransit@postgres:5432/smarttransit
+      REDIS_URL: redis://smarttransit-redis:6379/0
+      FEED_SOURCE: spb
+      FEED_POLL_SECONDS: "10"
+      GTFS_CACHE_PATH: /var/cache/gtfs/spb.zip
+      OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: "${SMTP_FROM:-SmartTransit <noreply@localhost>}"
+      SMTP_TLS: ${SMTP_TLS:-true}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      smarttransit-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 180s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  gtfs-cache:

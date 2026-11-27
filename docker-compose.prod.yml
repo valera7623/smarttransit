@@ -1,0 +1,90 @@
+name: smarttransit
+
+# Прод: наружу только HTTP. Postgres и Redis остаются в сети compose.
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: smarttransit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smarttransit}
+      POSTGRES_DB: smarttransit
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smarttransit -d smarttransit"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: &json-logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  smarttransit-redis:
+    image: redis:7-alpine
+    hostname: smarttransit-redis
+    command: ["redis-server", "--protected-mode", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    logging: *json-logs
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://smarttransit:${POSTGRES_PASSWORD:-smarttransit}@postgres:5432/smarttransit
+      REDIS_URL: redis://smarttransit-redis:6379/0
+      FEED_SOURCE: spb
+      FEED_POLL_SECONDS: "10"
+      GTFS_CACHE_PATH: /var/cache/gtfs/spb.zip
+      LOG_FORMAT: json
+      OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: "${SMTP_FROM:-SmartTransit <noreply@localhost>}"
+      SMTP_TLS: ${SMTP_TLS:-true}
+    volumes:
+      - gtfs-cache:/var/cache/gtfs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      smarttransit-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+    restart: unless-stopped
+    logging: *json-logs
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./infra/nginx/smarttransit.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+    logging: *json-logs
+
+volumes:
+  pgdata:
+  gtfs-cache:

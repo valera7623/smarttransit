@@ -1,0 +1,4 @@
+storePassword=замените_пароль_хранилища
+keyPassword=замените_пароль_ключа
+keyAlias=smarttransit
+storeFile=../upload-keystore.jks

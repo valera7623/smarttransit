@@ -1,0 +1,6 @@
+[Unit]
+Description=SmartTransit feed quality check
+
+[Service]
+Type=oneshot
+ExecStart=/opt/smarttransit/infra/monitor/feed-watch.sh

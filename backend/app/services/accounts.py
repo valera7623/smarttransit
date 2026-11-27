@@ -1,0 +1,321 @@
+"""Аккаунт: пароль, токен с номером сессии и подтверждение почты.
+
+Номер сессии входит в подпись токена. «Выйти везде» увеличивает номер,
+и старые токены перестают подходить, хотя секрет подписи не меняется.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import secrets
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import text
+
+from app.core.config import settings
+from app.core.db import SessionLocal
+
+_TOKEN_TTL = 60 * 60 * 24 * 30
+_EMAIL_TTL = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class Account:
+    id: int
+    email: str
+    name: str
+    email_verified: bool
+    created_at: datetime | None
+    token_version: int
+
+
+def hash_password(password: str) -> str:
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 120_000)
+    return f"pbkdf2${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        kind, salt_hex, digest_hex = stored.split("$", 2)
+    except ValueError:
+        return False
+    if kind != "pbkdf2":
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 120_000)
+    return hmac.compare_digest(digest.hex(), digest_hex)
+
+
+def make_token(user_id: int, version: int = 0) -> str:
+    expires = int(time.time()) + _TOKEN_TTL
+    payload = f"{user_id}.{expires}.{version}"
+    signature = hmac.new(settings.auth_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def read_token(token: str) -> int | None:
+    claims = parse_token(token)
+    if claims is None:
+        return None
+    return claims[0]
+
+
+def parse_token(token: str) -> tuple[int, int] | None:
+    """Возвращает (user_id, token_version). Старый токен без версии считается версией 0."""
+    parts = token.split(".")
+    if len(parts) == 3:
+        user_id_raw, expires_raw, signature = parts
+        version_raw = "0"
+        payload = f"{user_id_raw}.{expires_raw}"
+    elif len(parts) == 4:
+        user_id_raw, expires_raw, version_raw, signature = parts
+        payload = f"{user_id_raw}.{expires_raw}.{version_raw}"
+    else:
+        return None
+    expected = hmac.new(settings.auth_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return None
+    try:
+        if int(expires_raw) < time.time():
+            return None
+        return int(user_id_raw), int(version_raw)
+    except ValueError:
+        return None
+
+
+def hash_email_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def clean_email(value: str) -> str:
+    email = value.strip().lower()
+    domain = email.split("@")[-1] if "@" in email else ""
+    if email.count("@") != 1 or "." not in domain or email.startswith("@") or " " in email:
+        raise ValueError("Нужна настоящая почта")
+    return email
+
+
+def incoming_wins(incoming: datetime, stored: datetime | None) -> bool:
+    """При конфликте остаётся более поздняя правка. Одинаковое время тоже применяем."""
+    if stored is None:
+        return True
+    left = incoming if incoming.tzinfo else incoming.replace(tzinfo=timezone.utc)
+    right = stored if stored.tzinfo else stored.replace(tzinfo=timezone.utc)
+    return left >= right
+
+
+async def ensure_account_tables() -> None:
+    async with SessionLocal() as session:
+        await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ"))
+        await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0"))
+        await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now()"))
+        await session.execute(text("ALTER TABLE favorites ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()"))
+        await session.execute(text("ALTER TABLE favorites ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ"))
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS email_tokens (
+                    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    expires_at TIMESTAMPTZ NOT NULL,
+                    used_at TIMESTAMPTZ
+                )
+                """
+            )
+        )
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS favorite_routes (
+                    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    user_id INTEGER REFERENCES users (id) ON DELETE CASCADE,
+                    route_id SMALLINT NOT NULL REFERENCES routes (id) ON DELETE CASCADE,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    deleted_at TIMESTAMPTZ,
+                    UNIQUE (device_id, route_id)
+                )
+                """
+            )
+        )
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS favorite_trips (
+                    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    user_id INTEGER REFERENCES users (id) ON DELETE CASCADE,
+                    origin_stop_id SMALLINT NOT NULL REFERENCES stops (id) ON DELETE CASCADE,
+                    dest_stop_id SMALLINT NOT NULL REFERENCES stops (id) ON DELETE CASCADE,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    deleted_at TIMESTAMPTZ,
+                    UNIQUE (device_id, origin_stop_id, dest_stop_id)
+                )
+                """
+            )
+        )
+        await session.commit()
+
+
+def _account(row) -> Account:
+    created = row["created_at"]
+    return Account(
+        int(row["id"]),
+        row["email"],
+        row["name"],
+        row["email_verified_at"] is not None,
+        created,
+        int(row["token_version"] or 0),
+    )
+
+
+async def register_account(email: str, name: str, password: str) -> Account:
+    cleaned = clean_email(email)
+    title = name.strip()
+    if not title:
+        raise ValueError("Как к вам обращаться?")
+    async with SessionLocal() as session:
+        exists = await session.scalar(text("SELECT id FROM users WHERE email = :email"), {"email": cleaned})
+        if exists:
+            raise ValueError("Такая почта уже зарегистрирована")
+        row = (
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO users (email, name, password_hash)
+                    VALUES (:email, :name, :password_hash)
+                    RETURNING id, email, name, email_verified_at, created_at, token_version
+                    """
+                ),
+                {"email": cleaned, "name": title, "password_hash": hash_password(password)},
+            )
+        ).mappings().one()
+        await session.commit()
+    return _account(row)
+
+
+async def login_account(email: str, password: str) -> Account | None:
+    try:
+        cleaned = clean_email(email)
+    except ValueError:
+        return None
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, email, name, password_hash, email_verified_at, created_at, token_version
+                    FROM users WHERE email = :email
+                    """
+                ),
+                {"email": cleaned},
+            )
+        ).mappings().first()
+    if row is None or not verify_password(password, row["password_hash"]):
+        return None
+    return _account(row)
+
+
+async def account_by_id(user_id: int) -> Account | None:
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, email, name, email_verified_at, created_at, token_version
+                    FROM users WHERE id = :id
+                    """
+                ),
+                {"id": user_id},
+            )
+        ).mappings().first()
+    if row is None:
+        return None
+    return _account(row)
+
+
+async def user_id_from_token(token: str) -> int | None:
+    claims = parse_token(token)
+    if claims is None:
+        return None
+    user_id, version = claims
+    account = await account_by_id(user_id)
+    if account is None or account.token_version != version:
+        return None
+    return user_id
+
+
+async def issue_email_token(user_id: int) -> tuple[str, bool]:
+    """Свежий токен. False, если письмо уже запрашивали меньше минуты назад."""
+    async with SessionLocal() as session:
+        latest = await session.scalar(
+            text("SELECT created_at FROM email_tokens WHERE user_id = :user_id ORDER BY created_at DESC LIMIT 1"),
+            {"user_id": user_id},
+        )
+        if latest is not None:
+            moment = latest if latest.tzinfo else latest.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) - moment < timedelta(seconds=60):
+                return "", False
+        raw = secrets.token_urlsafe(32)
+        await session.execute(
+            text(
+                """
+                INSERT INTO email_tokens (user_id, token_hash, expires_at)
+                VALUES (:user_id, :token_hash, :expires_at)
+                """
+            ),
+            {
+                "user_id": user_id,
+                "token_hash": hash_email_token(raw),
+                "expires_at": datetime.now(timezone.utc) + _EMAIL_TTL,
+            },
+        )
+        await session.commit()
+    return raw, True
+
+
+async def confirm_email(raw_token: str) -> Account | None:
+    digest = hash_email_token(raw_token)
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT id, user_id, expires_at, used_at
+                    FROM email_tokens WHERE token_hash = :token_hash
+                    """
+                ),
+                {"token_hash": digest},
+            )
+        ).mappings().first()
+        if row is None or row["used_at"] is not None:
+            return None
+        expires = row["expires_at"]
+        expires = expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)
+        if expires < datetime.now(timezone.utc):
+            return None
+        await session.execute(
+            text("UPDATE email_tokens SET used_at = now() WHERE id = :id"),
+            {"id": row["id"]},
+        )
+        await session.execute(
+            text("UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = :id"),
+            {"id": row["user_id"]},
+        )
+        await session.commit()
+    return await account_by_id(int(row["user_id"]))
+
+
+async def bump_token_version(user_id: int) -> None:
+    async with SessionLocal() as session:
+        await session.execute(
+            text("UPDATE users SET token_version = token_version + 1 WHERE id = :id"),
+            {"id": user_id},
+        )
+        await session.commit()
