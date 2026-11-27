@@ -1,0 +1,10 @@
+# Фрагмент для общего Caddy на VPS: /home/valera/gameforge/Caddyfile
+# API слушает хост 8096 и доступен Caddy по адресу моста 172.19.0.1.
+
+agentbi.online {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+	@http protocol http
+	redir @http https://agentbi.online{uri} permanent
+	reverse_proxy 172.19.0.1:8096
+}

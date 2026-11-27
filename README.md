@@ -99,7 +99,7 @@ GitHub Actions на pull request гоняет pytest, сборку образа 
 
 ## Деплой на VPS
 
-На сервере наружу открыт только 80 (nginx). Postgres и Redis портов не публикуют. Контейнеры перезапускаются сами (`restart: unless-stopped`), а unit `smarttransit.service` поднимает compose после перезагрузки. Логи Docker режутся по 10 МБ × 5 файлов. Каждую минуту `smarttransit-feed.timer` спрашивает `/health` и `/api/v1/feed/status` и пишет в syslog, если фид просел.
+На общем VPS порты 80 и 443 уже занимает Caddy (`/home/valera/gameforge/Caddyfile`). SmartTransit не занимает их сам: API публикуется на `8096`, а домен `agentbi.online` проксируется туда блоком из `infra/caddy/agentbi.caddy`. Postgres и Redis портов не публикуют. Контейнеры перезапускаются сами (`restart: unless-stopped`), а unit `smarttransit.service` поднимает compose после перезагрузки. Логи Docker режутся по 10 МБ × 5 файлов. Каждую минуту `smarttransit-feed.timer` спрашивает `/health` и `/api/v1/feed/status` и пишет в syslog, если фид просел.
 
 Файлы: `docker-compose.prod.yml`, `infra/nginx/smarttransit.conf`, `infra/systemd/`, `infra/monitor/feed-watch.sh`.
 
