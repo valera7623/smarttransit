@@ -8,11 +8,13 @@ from app.schemas.dto import AccountOut, AuthResponse
 from app.services.accounts import (
     account_by_id,
     bump_token_version,
+    change_password,
     clean_email,
     confirm_email,
     issue_email_token,
     login_account,
     make_token,
+    password_change_problem,
     register_account,
     user_id_from_token,
 )
@@ -34,6 +36,11 @@ class LoginBody(BaseModel):
 
 class ConfirmBody(BaseModel):
     token: str = Field(min_length=10, max_length=200)
+
+
+class PasswordBody(BaseModel):
+    current_password: str = Field(min_length=1, max_length=80)
+    new_password: str = Field(min_length=8, max_length=80)
 
 
 def _auth(account, *, email_sent: bool = False) -> AuthResponse:
@@ -127,6 +134,21 @@ async def resend(authorization: Annotated[str | None, Header()] = None) -> AuthR
         return _auth(account, email_sent=False)
     sent = await _send_link(account)
     return _auth(account, email_sent=sent)
+
+
+@router.post("/password", response_model=AuthResponse)
+async def password(body: PasswordBody, authorization: Annotated[str | None, Header()] = None) -> AuthResponse:
+    problem = password_change_problem(body.current_password, body.new_password)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    user_id = await _user_from_header(authorization)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Сессия закончилась. Войдите снова")
+    account = await change_password(user_id, body.current_password, body.new_password)
+    if account is None:
+        raise HTTPException(status_code=401, detail="Текущий пароль не подошёл")
+    # Новый токен с увеличенной версией: это устройство остаётся в сети, остальные — нет.
+    return _auth(account)
 
 
 @router.post("/logout-all", status_code=204)

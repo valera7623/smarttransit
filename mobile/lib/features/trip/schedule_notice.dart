@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../core/app_log.dart';
 import '../../core/network/api_client.dart';
 
 class ScheduleSnapshot {
@@ -42,7 +43,7 @@ class ScheduleNotice extends ChangeNotifier {
       current = await api.fetchScheduleStatus();
       if (!_closed) notifyListeners();
     } catch (error) {
-      debugPrint('SmartTransit schedule status failed: $error');
+      AppLog.error('schedule status', error);
     }
   }
 

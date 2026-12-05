@@ -24,9 +24,13 @@ class _AccountPageState extends State<AccountPage> {
   final _email = TextEditingController();
   final _name = TextEditingController();
   final _password = TextEditingController();
+  final _currentPassword = TextEditingController();
+  final _nextPassword = TextEditingController();
 
   @override
   void dispose() {
+    _currentPassword.dispose();
+    _nextPassword.dispose();
     _email.dispose();
     _name.dispose();
     _password.dispose();
@@ -96,6 +100,33 @@ class _AccountPageState extends State<AccountPage> {
                 }
               },
               child: const Text('Выйти на всех устройствах'),
+            ),
+            const SizedBox(height: 16),
+            Text('Смена пароля', style: TextStyle(color: context.transit.muted, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _currentPassword,
+              decoration: const InputDecoration(labelText: 'Текущий пароль', filled: true),
+              obscureText: true,
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _nextPassword,
+              decoration: const InputDecoration(labelText: 'Новый пароль, от 8 символов', filled: true),
+              obscureText: true,
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () async {
+                final message = await auth.changePassword(_currentPassword.text, _nextPassword.text);
+                if (!context.mounted || message == null) return;
+                if (message.startsWith('Пароль изменён')) {
+                  _currentPassword.clear();
+                  _nextPassword.clear();
+                }
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+              },
+              child: const Text('Сменить пароль'),
             ),
           ] else ...[
             const Text('Войдите, чтобы избранное не пропало при смене телефона.'),

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:geolocator/geolocator.dart';
 
+import '../../core/app_log.dart';
 import 'itinerary.dart';
 import 'live_activity.dart';
 import 'trip_persistence.dart';
@@ -73,7 +74,8 @@ class TripController extends ChangeNotifier {
         final started = await FlutterBackgroundService().startService();
         if (!started) error = 'Сопровождение остановилось и не перезапустилось';
       }
-    } catch (_) {
+    } catch (failure) {
+      AppLog.error('trip restore', failure);
       error = 'Сопровождение остановилось';
     }
     notifyListeners();
@@ -97,7 +99,8 @@ class TripController extends ChangeNotifier {
         notifyListeners();
         return error;
       }
-    } catch (_) {
+    } catch (failure) {
+      AppLog.error('trip follow', failure);
       error = 'Сервис поездки не запустился';
       notifyListeners();
       return error;

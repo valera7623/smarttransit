@@ -132,6 +132,23 @@ def interpret_schedule_state(meta: str | None, stored_calls: int) -> str:
     return "absent"
 
 
+def schedule_status_message(state: str, *, calls: int, stops: int, rows: int) -> str:
+    """Текст для клиента и /schedule/status. Числа берутся из уже записанного прогресса."""
+    if state == "ready":
+        if stops:
+            return f"Расписание загружено: {stops} остановок, {calls} записей"
+        return "Расписание загружено"
+    if state == "partial":
+        progress = f" разобрано {rows} отправлений." if rows else ""
+        places = f"{stops} остановок" if stops else "основные маршруты"
+        return f"Расписание уже есть: {places}.{progress} Полная загрузка ещё идёт"
+    if state == "loading":
+        if rows:
+            return f"Расписание загружается… разобрано {rows} отправлений"
+        return "Расписание загружается…"
+    return "Расписание ещё не загружено"
+
+
 async def schedule_is_ready() -> bool:
     try:
         async with SessionLocal() as session:
@@ -154,14 +171,14 @@ async def import_schedule(payload: bytes) -> None:
     if len(routes) < 10 or len(stops) < 10:
         log.info("schedule import skipped: catalog is not ready")
         return
-    await _set_meta("loading")
+    await _set_meta("loading", rows=0)
     log.info("schedule import started, routes=%s stops=%s", len(routes), len(stops))
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         await _store_calendar(archive, routes)
         await _store_calls(archive, routes, stops)
     await _set_meta("ready")
     clear_calendar_cache()
-    log.info("schedule import finished")
+    log.info("schedule phase=ready")
 
 
 async def _store_calendar(archive: zipfile.ZipFile, routes: dict[str, int]) -> None:
@@ -297,33 +314,58 @@ async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: 
             priority_batch = {}
             if not partial:
                 partial = True
-                await _set_meta("partial")
-                log.info("schedule partial: popular routes are queryable, kept=%s", seen)
+                await _set_meta("partial", rows=seen)
+                log.info("schedule phase=priority kept=%s routes=%s", seen, len(priority))
         if len(batch) >= 4000:
             await _flush(batch)
             batch = {}
         if seen % 100_000 == 0:
-            log.info("schedule progress kept=%s partial=%s", seen, partial)
+            # Счётчик в app_meta, чтобы /schedule/status не ждал конца zip.
+            await _remember_rows(seen)
+            log.info("schedule phase=%s kept=%s", "priority" if not partial else "calls", seen)
     await _flush(priority_batch)
     await _flush(batch)
     if not partial and seen:
-        await _set_meta("partial")
-    log.info("schedule rows kept: %s", seen)
+        await _set_meta("partial", rows=seen)
+    elif seen:
+        await _remember_rows(seen)
+    log.info("schedule phase=calls finished kept=%s", seen)
 
 
-async def read_schedule_status() -> tuple[str, int, int]:
+async def read_schedule_status() -> tuple[str, int, int, int]:
     try:
         async with SessionLocal() as session:
             meta = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule'"))
+            rows_raw = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule_rows'"))
             calls = int(await session.scalar(text("SELECT COUNT(*) FROM scheduled_calls")) or 0)
             stops = int(await session.scalar(text("SELECT COUNT(DISTINCT stop_id) FROM scheduled_calls")) or 0)
     except Exception:
         log.warning("schedule status unavailable", exc_info=True)
-        return "absent", 0, 0
-    return interpret_schedule_state(None if meta is None else str(meta), calls), calls, stops
+        return "absent", 0, 0, 0
+    rows = 0
+    if rows_raw is not None:
+        try:
+            rows = int(rows_raw)
+        except (TypeError, ValueError):
+            rows = 0
+    return interpret_schedule_state(None if meta is None else str(meta), calls), calls, stops, rows
 
 
-async def _set_meta(value: str) -> None:
+async def _remember_rows(rows: int) -> None:
+    async with SessionLocal() as session:
+        await session.execute(
+            text(
+                """
+                INSERT INTO app_meta (key, value) VALUES ('schedule_rows', :value)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                """
+            ),
+            {"value": str(rows)},
+        )
+        await session.commit()
+
+
+async def _set_meta(value: str, *, rows: int | None = None) -> None:
     async with SessionLocal() as session:
         await session.execute(
             text(
@@ -334,6 +376,16 @@ async def _set_meta(value: str) -> None:
             ),
             {"value": value},
         )
+        if rows is not None:
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES ('schedule_rows', :value)
+                    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                    """
+                ),
+                {"value": str(rows)},
+            )
         await session.commit()
     if value in ("partial", "ready"):
         clear_calendar_cache()

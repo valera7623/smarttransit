@@ -30,6 +30,8 @@ class ScheduleStatusOut(BaseModel):
     state: Literal["absent", "loading", "partial", "ready"]
     calls: int = 0
     stops: int = 0
+    # Сколько строк stop_times уже разобрано. 0, если импорт ещё не писал прогресс.
+    rows: int = 0
     message: str = ""
 
 

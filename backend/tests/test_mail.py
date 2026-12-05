@@ -2,7 +2,13 @@ import asyncio
 from email.message import EmailMessage
 
 from app.services import mail
-from app.services.schedule_import import departures_as_list, interpret_schedule_state, priority_route_ids
+from app.services.accounts import password_change_problem
+from app.services.schedule_import import (
+    departures_as_list,
+    interpret_schedule_state,
+    priority_route_ids,
+    schedule_status_message,
+)
 
 
 def test_without_smtp_the_link_stays_in_the_log(caplog, monkeypatch) -> None:
@@ -71,3 +77,22 @@ def test_departures_are_stored_as_integers() -> None:
     row = departures_as_list(sorted({21840, 19800}))
     assert row == [19800, 21840]
     assert all(isinstance(item, int) for item in row)
+
+
+def test_schedule_status_names_progress() -> None:
+    assert schedule_status_message("loading", calls=0, stops=0, rows=0) == "Расписание загружается…"
+    loading = schedule_status_message("loading", calls=0, stops=0, rows=100_000)
+    assert "100000" in loading
+    partial = schedule_status_message("partial", calls=40, stops=12, rows=80_000)
+    assert "12 остановок" in partial
+    assert "80000" in partial
+    ready = schedule_status_message("ready", calls=10, stops=4, rows=10)
+    assert ready.startswith("Расписание загружено")
+    assert schedule_status_message("absent", calls=0, stops=0, rows=0) == "Расписание ещё не загружено"
+
+
+def test_password_change_rejects_weak_or_same() -> None:
+    assert password_change_problem("old-secret", "short") is not None
+    assert password_change_problem("same-secret", "same-secret") is not None
+    assert password_change_problem("", "long-enough") is not None
+    assert password_change_problem("old-secret", "new-secret") is None

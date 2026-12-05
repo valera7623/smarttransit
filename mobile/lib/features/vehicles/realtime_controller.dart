@@ -7,6 +7,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/clock.dart';
 import '../../core/config.dart';
+import '../../core/app_log.dart';
 import '../../core/feed_meta.dart';
 import '../../core/freshness/freshness.dart';
 import '../../core/network/api_client.dart';
@@ -142,7 +143,7 @@ class RealtimeController extends ChangeNotifier {
         },
       );
     } catch (error) {
-      debugPrint('SmartTransit feed socket failed: $error');
+      AppLog.error('feed socket', error);
       if (epoch == _epoch) _fail(epoch);
     }
   }
@@ -179,7 +180,7 @@ class RealtimeController extends ChangeNotifier {
     if (wasDegraded && !degraded) {
       debugPrint('SmartTransit feed recovered');
     } else if (!wasDegraded && degraded) {
-      debugPrint('SmartTransit feed degraded: $degradedMessage');
+      AppLog.error('feed degraded', degradedMessage ?? 'фид недоступен');
     }
     lastSnapshotAt = snapshot.serverTime;
     clock.sync(snapshot.serverTime);

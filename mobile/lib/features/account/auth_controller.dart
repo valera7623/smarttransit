@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/app_log.dart';
 import '../../core/network/api_client.dart';
 import 'auth_session.dart';
 
@@ -73,8 +74,28 @@ class AuthController extends ChangeNotifier {
       return 'Почтовый сервер не настроен. Ссылка записана в лог сервера';
     } on ApiException catch (exc) {
       return exc.message;
-    } catch (_) {
+    } catch (error) {
+      AppLog.error('auth resend', error);
       return 'Не удалось отправить письмо';
+    }
+  }
+
+  Future<String?> changePassword(String current, String next) async {
+    if (next.length < 8) return 'Пароль должен быть от 8 символов';
+    if (current == next) return 'Новый пароль совпадает с текущим';
+    try {
+      final updated = await api.changePassword(current, next);
+      api.token = updated.token;
+      session = updated;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('auth_token', updated.token);
+      notifyListeners();
+      return 'Пароль изменён. На других устройствах нужно войти заново';
+    } on ApiException catch (exc) {
+      return exc.message;
+    } catch (error) {
+      AppLog.error('auth password', error);
+      return 'Не удалось сменить пароль';
     }
   }
 

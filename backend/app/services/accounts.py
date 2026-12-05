@@ -312,6 +312,42 @@ async def confirm_email(raw_token: str) -> Account | None:
     return await account_by_id(int(row["user_id"]))
 
 
+def password_change_problem(current: str, new: str) -> str | None:
+    """Проверка до похода в базу. None — пароль можно менять."""
+    if len(new) < 8 or len(new) > 80:
+        return "Пароль должен быть от 8 символов"
+    if not current:
+        return "Введите текущий пароль"
+    if current == new:
+        return "Новый пароль совпадает с текущим"
+    return None
+
+
+async def change_password(user_id: int, current: str, new: str) -> Account | None:
+    """Меняет пароль и увеличивает token_version: старые сессии перестают подходить."""
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                text("SELECT password_hash FROM users WHERE id = :id"),
+                {"id": user_id},
+            )
+        ).mappings().first()
+        if row is None or not verify_password(current, row["password_hash"]):
+            return None
+        await session.execute(
+            text(
+                """
+                UPDATE users
+                SET password_hash = :password_hash, token_version = token_version + 1
+                WHERE id = :id
+                """
+            ),
+            {"id": user_id, "password_hash": hash_password(new)},
+        )
+        await session.commit()
+    return await account_by_id(user_id)
+
+
 async def bump_token_version(user_id: int) -> None:
     async with SessionLocal() as session:
         await session.execute(

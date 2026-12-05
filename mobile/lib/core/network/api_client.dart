@@ -169,6 +169,15 @@ class ApiClient {
     await _empty('POST', '/api/v1/auth/logout-all');
   }
 
+  Future<AuthSession> changePassword(String currentPassword, String newPassword) async {
+    final decoded = await _post('/api/v1/auth/password', {
+      'current_password': currentPassword,
+      'new_password': newPassword,
+    });
+    if (decoded is! Map) throw ApiException('Неожиданный ответ сервера');
+    return AuthSession.fromJson(Map<String, dynamic>.from(decoded));
+  }
+
   Future<Map<String, dynamic>> _getMap(String path) async {
     final decoded = await _decode(await _send('GET', path));
     if (decoded is Map) return Map<String, dynamic>.from(decoded);

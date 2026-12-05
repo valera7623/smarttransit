@@ -12,7 +12,7 @@ from app.api.deps import CityDep
 from app.core.freshness import policy_dict
 from app.schemas.dto import CityOut, FeedStatusOut, FreshnessPolicyOut, MapCenter, MetaOut, ScheduleStatusOut
 from app.services.cities import available_cities, city_spec, snapshot_key
-from app.services.schedule_import import read_schedule_status
+from app.services.schedule_import import read_schedule_status, schedule_status_message
 from app.services.live import load_snapshot
 
 router = APIRouter(prefix="/api/v1")
@@ -44,18 +44,16 @@ async def meta(city: CityDep) -> MetaOut:
     )
 
 
-_SCHEDULE_TEXT = {
-    "loading": "Расписание загружается…",
-    "partial": "Расписание уже есть по основным маршрутам, полная загрузка ещё идёт",
-    "ready": "Расписание загружено",
-    "absent": "Расписание ещё не загружено",
-}
-
-
 @router.get("/schedule/status", response_model=ScheduleStatusOut, tags=["system"])
 async def schedule_status() -> ScheduleStatusOut:
-    state, calls, stops = await read_schedule_status()
-    return ScheduleStatusOut(state=state, calls=calls, stops=stops, message=_SCHEDULE_TEXT[state])
+    state, calls, stops, rows = await read_schedule_status()
+    return ScheduleStatusOut(
+        state=state,
+        calls=calls,
+        stops=stops,
+        rows=rows,
+        message=schedule_status_message(state, calls=calls, stops=stops, rows=rows),
+    )
 
 
 def _city_out(city_id: str) -> CityOut:
