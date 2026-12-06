@@ -1,9 +1,11 @@
 """Избранное остановок, маршрутов и поездок.
 
-Правка с более поздним updated_at побеждает. Удаление не стирает строку,
-чтобы другой телефон не вернул её более старым «добавить».
+updated_at ставит сервер. Клиентское время в конфликте не участвует.
+version на строке: совпала — правим, повтор той же правки ничего не меняет,
+устаревшая — в ответе conflicts. Удаление не воскрешает такая правка.
 """
 
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query
@@ -14,12 +16,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import DeviceDep, GraphDep, RedisDep, SessionDep, UserDep
 from app.domain.geometry import haversine
 from app.domain.transit import TransitGraph
-from app.schemas.dto import FavoriteBundle, FavoriteChange, FavoriteRouteOut, FavoriteTripOut, StopOut
-from app.services.accounts import incoming_wins
+from app.schemas.dto import (
+    FavoriteBundle,
+    FavoriteChange,
+    FavoriteRevision,
+    FavoriteRouteOut,
+    FavoriteTripOut,
+    StopOut,
+)
 from app.services.cities import snapshot_key
 from app.services.demo_city import DEMO_GRAPH
+from app.services.favorite_sync import (
+    CLOCK_SKEW_LOG_SECONDS,
+    FavoriteRecord,
+    clock_skew_seconds,
+    decide_favorite,
+)
 from app.services.live import load_snapshot
 from app.services.predictions import predict_arrivals
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/favorites", tags=["favorites"])
 
@@ -28,12 +44,14 @@ class StopChange(BaseModel):
     stop_id: int
     updated_at: datetime
     deleted: bool = False
+    version: int | None = None
 
 
 class RouteChange(BaseModel):
     route_id: int
     updated_at: datetime
     deleted: bool = False
+    version: int | None = None
 
 
 class TripChange(BaseModel):
@@ -41,6 +59,7 @@ class TripChange(BaseModel):
     dest_stop_id: int
     updated_at: datetime
     deleted: bool = False
+    version: int | None = None
 
 
 class SyncBody(BaseModel):
@@ -89,22 +108,29 @@ async def sync_favorites(
     if user_id is not None:
         await _adopt_device(session, user_id, device_id)
     owner = _owner(user_id, device_id)
+    revisions: list[FavoriteRevision] = []
     for change in body.stops:
         if change.stop_id not in graph.stops:
             continue
-        await _merge_stop(session, owner, user_id, change)
+        revisions.append(await _merge_stop(session, owner, user_id, change))
     for change in body.routes:
         if change.route_id not in graph.routes:
             continue
-        await _merge_route(session, owner, user_id, change)
+        revisions.append(await _merge_route(session, owner, user_id, change))
     for change in body.trips:
         if change.origin_stop_id not in graph.stops or change.dest_stop_id not in graph.stops:
             continue
         if change.origin_stop_id == change.dest_stop_id:
             continue
-        await _merge_trip(session, owner, user_id, change)
+        revisions.append(await _merge_trip(session, owner, user_id, change))
     await session.commit()
-    return await _bundle(session, graph, redis, device_id, user_id, lat, lon)
+    bundle = await _bundle(session, graph, redis, device_id, user_id, lat, lon)
+    return bundle.model_copy(
+        update={
+            "revisions": revisions,
+            "conflicts": [item for item in revisions if item.conflict],
+        }
+    )
 
 
 @router.put("/{stop_id}", response_model=FavoriteChange)
@@ -143,75 +169,94 @@ async def remove_favorite(
     await session.commit()
 
 
-async def _merge_stop(session: AsyncSession, owner: str, user_id: int | None, change: StopChange) -> None:
-    current = (
-        await session.execute(
-            text("SELECT updated_at FROM favorites WHERE device_id = :device_id AND stop_id = :stop_id"),
-            {"device_id": owner, "stop_id": change.stop_id},
-        )
-    ).scalar()
-    if not incoming_wins(_aware(change.updated_at), current):
-        return
-    await session.execute(
-        text(
-            """
-            INSERT INTO favorites (device_id, stop_id, user_id, updated_at, deleted_at)
-            VALUES (:device_id, :stop_id, :user_id, :updated_at, :deleted_at)
-            ON CONFLICT (device_id, stop_id) DO UPDATE
-            SET user_id = EXCLUDED.user_id,
-                updated_at = EXCLUDED.updated_at,
-                deleted_at = EXCLUDED.deleted_at
-            """
-        ),
-        {
-            "device_id": owner,
-            "stop_id": change.stop_id,
-            "user_id": user_id,
-            "updated_at": _aware(change.updated_at),
-            "deleted_at": _aware(change.updated_at) if change.deleted else None,
-        },
-    )
-
-
-async def _merge_route(session: AsyncSession, owner: str, user_id: int | None, change: RouteChange) -> None:
-    current = (
-        await session.execute(
-            text("SELECT updated_at FROM favorite_routes WHERE device_id = :device_id AND route_id = :route_id"),
-            {"device_id": owner, "route_id": change.route_id},
-        )
-    ).scalar()
-    if not incoming_wins(_aware(change.updated_at), current):
-        return
-    await session.execute(
-        text(
-            """
-            INSERT INTO favorite_routes (device_id, user_id, route_id, updated_at, deleted_at)
-            VALUES (:device_id, :user_id, :route_id, :updated_at, :deleted_at)
-            ON CONFLICT (device_id, route_id) DO UPDATE
-            SET user_id = EXCLUDED.user_id,
-                updated_at = EXCLUDED.updated_at,
-                deleted_at = EXCLUDED.deleted_at
-            """
-        ),
-        {
-            "device_id": owner,
-            "user_id": user_id,
-            "route_id": change.route_id,
-            "updated_at": _aware(change.updated_at),
-            "deleted_at": _aware(change.updated_at) if change.deleted else None,
-        },
-    )
-
-
-async def _merge_trip(session: AsyncSession, owner: str, user_id: int | None, change: TripChange) -> None:
-    current = (
+async def _merge_stop(session: AsyncSession, owner: str, user_id: int | None, change: StopChange) -> FavoriteRevision:
+    row = (
         await session.execute(
             text(
                 """
-                SELECT updated_at FROM favorite_trips
+                SELECT version, updated_at, deleted_at FROM favorites
+                WHERE device_id = :device_id AND stop_id = :stop_id
+                FOR UPDATE
+                """
+            ),
+            {"device_id": owner, "stop_id": change.stop_id},
+        )
+    ).mappings().first()
+    decision, now, stored = _judge(row, change.updated_at, change.deleted, change.version, "stop", change.stop_id)
+    if decision.apply:
+        await session.execute(
+            text(
+                """
+                INSERT INTO favorites (device_id, stop_id, user_id, updated_at, deleted_at, version)
+                VALUES (:device_id, :stop_id, :user_id, :updated_at, :deleted_at, :version)
+                ON CONFLICT (device_id, stop_id) DO UPDATE
+                SET user_id = EXCLUDED.user_id,
+                    updated_at = EXCLUDED.updated_at,
+                    deleted_at = EXCLUDED.deleted_at,
+                    version = EXCLUDED.version
+                """
+            ),
+            {
+                "device_id": owner,
+                "stop_id": change.stop_id,
+                "user_id": user_id,
+                "updated_at": now,
+                "deleted_at": now if decision.deleted else None,
+                "version": decision.version,
+            },
+        )
+    return _revision("stop", decision, stored, now, stop_id=change.stop_id)
+
+
+async def _merge_route(session: AsyncSession, owner: str, user_id: int | None, change: RouteChange) -> FavoriteRevision:
+    row = (
+        await session.execute(
+            text(
+                """
+                SELECT version, updated_at, deleted_at FROM favorite_routes
+                WHERE device_id = :device_id AND route_id = :route_id
+                FOR UPDATE
+                """
+            ),
+            {"device_id": owner, "route_id": change.route_id},
+        )
+    ).mappings().first()
+    decision, now, stored = _judge(row, change.updated_at, change.deleted, change.version, "route", change.route_id)
+    if decision.apply:
+        await session.execute(
+            text(
+                """
+                INSERT INTO favorite_routes (device_id, user_id, route_id, updated_at, deleted_at, version)
+                VALUES (:device_id, :user_id, :route_id, :updated_at, :deleted_at, :version)
+                ON CONFLICT (device_id, route_id) DO UPDATE
+                SET user_id = EXCLUDED.user_id,
+                    updated_at = EXCLUDED.updated_at,
+                    deleted_at = EXCLUDED.deleted_at,
+                    version = EXCLUDED.version
+                """
+            ),
+            {
+                "device_id": owner,
+                "user_id": user_id,
+                "route_id": change.route_id,
+                "updated_at": now,
+                "deleted_at": now if decision.deleted else None,
+                "version": decision.version,
+            },
+        )
+    return _revision("route", decision, stored, now, route_id=change.route_id)
+
+
+async def _merge_trip(session: AsyncSession, owner: str, user_id: int | None, change: TripChange) -> FavoriteRevision:
+    row = (
+        await session.execute(
+            text(
+                """
+                SELECT version, updated_at, deleted_at FROM favorite_trips
                 WHERE device_id = :device_id
                   AND origin_stop_id = :origin_stop_id
                   AND dest_stop_id = :dest_stop_id
+                FOR UPDATE
                 """
             ),
             {
@@ -220,28 +265,74 @@ async def _merge_trip(session: AsyncSession, owner: str, user_id: int | None, ch
                 "dest_stop_id": change.dest_stop_id,
             },
         )
-    ).scalar()
-    if not incoming_wins(_aware(change.updated_at), current):
-        return
-    await session.execute(
-        text(
-            """
-            INSERT INTO favorite_trips (device_id, user_id, origin_stop_id, dest_stop_id, updated_at, deleted_at)
-            VALUES (:device_id, :user_id, :origin_stop_id, :dest_stop_id, :updated_at, :deleted_at)
-            ON CONFLICT (device_id, origin_stop_id, dest_stop_id) DO UPDATE
-            SET user_id = EXCLUDED.user_id,
-                updated_at = EXCLUDED.updated_at,
-                deleted_at = EXCLUDED.deleted_at
-            """
-        ),
-        {
-            "device_id": owner,
-            "user_id": user_id,
-            "origin_stop_id": change.origin_stop_id,
-            "dest_stop_id": change.dest_stop_id,
-            "updated_at": _aware(change.updated_at),
-            "deleted_at": _aware(change.updated_at) if change.deleted else None,
-        },
+    ).mappings().first()
+    decision, now, stored = _judge(
+        row,
+        change.updated_at,
+        change.deleted,
+        change.version,
+        "trip",
+        f"{change.origin_stop_id}:{change.dest_stop_id}",
+    )
+    if decision.apply:
+        await session.execute(
+            text(
+                """
+                INSERT INTO favorite_trips (
+                    device_id, user_id, origin_stop_id, dest_stop_id, updated_at, deleted_at, version
+                )
+                VALUES (
+                    :device_id, :user_id, :origin_stop_id, :dest_stop_id, :updated_at, :deleted_at, :version
+                )
+                ON CONFLICT (device_id, origin_stop_id, dest_stop_id) DO UPDATE
+                SET user_id = EXCLUDED.user_id,
+                    updated_at = EXCLUDED.updated_at,
+                    deleted_at = EXCLUDED.deleted_at,
+                    version = EXCLUDED.version
+                """
+            ),
+            {
+                "device_id": owner,
+                "user_id": user_id,
+                "origin_stop_id": change.origin_stop_id,
+                "dest_stop_id": change.dest_stop_id,
+                "updated_at": now,
+                "deleted_at": now if decision.deleted else None,
+                "version": decision.version,
+            },
+        )
+    return _revision(
+        "trip",
+        decision,
+        stored,
+        now,
+        origin_stop_id=change.origin_stop_id,
+        dest_stop_id=change.dest_stop_id,
+    )
+
+
+def _judge(row, client_updated_at: datetime, deleted: bool, client_version: int | None, kind: str, ident: object):
+    now = datetime.now(timezone.utc)
+    skew = clock_skew_seconds(client_updated_at, now)
+    if abs(skew) >= CLOCK_SKEW_LOG_SECONDS:
+        log.info("favorite clock skew kind=%s id=%s seconds=%.0f", kind, ident, skew)
+    stored = None if row is None else FavoriteRecord(
+        version=int(row["version"] or 1),
+        deleted=row["deleted_at"] is not None,
+        updated_at=_aware(row["updated_at"]),
+    )
+    return decide_favorite(stored, deleted=deleted, client_version=client_version), now, stored
+
+
+def _revision(kind: str, decision, stored: FavoriteRecord | None, now: datetime, **ids: int) -> FavoriteRevision:
+    updated = now if decision.apply or stored is None else stored.updated_at
+    return FavoriteRevision(
+        kind=kind,
+        version=decision.version,
+        deleted=decision.deleted,
+        updated_at=updated,
+        conflict=decision.conflict,
+        **ids,
     )
 
 
@@ -251,15 +342,17 @@ async def _adopt_device(session: AsyncSession, user_id: int, device_id: str) -> 
     await session.execute(
         text(
             """
-            INSERT INTO favorites (device_id, stop_id, user_id, updated_at, deleted_at)
-            SELECT :owner, stop_id, :user_id, updated_at, deleted_at
+            INSERT INTO favorites (device_id, stop_id, user_id, updated_at, deleted_at, version)
+            SELECT :owner, stop_id, :user_id, updated_at, deleted_at, version
             FROM favorites
             WHERE device_id = :device_id AND user_id IS NULL
             ON CONFLICT (device_id, stop_id) DO UPDATE
             SET updated_at = EXCLUDED.updated_at,
                 deleted_at = EXCLUDED.deleted_at,
-                user_id = EXCLUDED.user_id
-            WHERE favorites.updated_at < EXCLUDED.updated_at
+                user_id = EXCLUDED.user_id,
+                version = GREATEST(favorites.version, EXCLUDED.version) + 1
+            WHERE favorites.deleted_at IS NULL
+              AND favorites.updated_at < EXCLUDED.updated_at
             """
         ),
         {"owner": owner, "user_id": user_id, "device_id": device_id},
@@ -267,15 +360,17 @@ async def _adopt_device(session: AsyncSession, user_id: int, device_id: str) -> 
     await session.execute(
         text(
             """
-            INSERT INTO favorite_routes (device_id, user_id, route_id, updated_at, deleted_at)
-            SELECT :owner, :user_id, route_id, updated_at, deleted_at
+            INSERT INTO favorite_routes (device_id, user_id, route_id, updated_at, deleted_at, version)
+            SELECT :owner, :user_id, route_id, updated_at, deleted_at, version
             FROM favorite_routes
             WHERE device_id = :device_id AND user_id IS NULL
             ON CONFLICT (device_id, route_id) DO UPDATE
             SET updated_at = EXCLUDED.updated_at,
                 deleted_at = EXCLUDED.deleted_at,
-                user_id = EXCLUDED.user_id
-            WHERE favorite_routes.updated_at < EXCLUDED.updated_at
+                user_id = EXCLUDED.user_id,
+                version = GREATEST(favorite_routes.version, EXCLUDED.version) + 1
+            WHERE favorite_routes.deleted_at IS NULL
+              AND favorite_routes.updated_at < EXCLUDED.updated_at
             """
         ),
         {"owner": owner, "user_id": user_id, "device_id": device_id},
@@ -284,16 +379,18 @@ async def _adopt_device(session: AsyncSession, user_id: int, device_id: str) -> 
         text(
             """
             INSERT INTO favorite_trips (
-                device_id, user_id, origin_stop_id, dest_stop_id, updated_at, deleted_at
+                device_id, user_id, origin_stop_id, dest_stop_id, updated_at, deleted_at, version
             )
-            SELECT :owner, :user_id, origin_stop_id, dest_stop_id, updated_at, deleted_at
+            SELECT :owner, :user_id, origin_stop_id, dest_stop_id, updated_at, deleted_at, version
             FROM favorite_trips
             WHERE device_id = :device_id AND user_id IS NULL
             ON CONFLICT (device_id, origin_stop_id, dest_stop_id) DO UPDATE
             SET updated_at = EXCLUDED.updated_at,
                 deleted_at = EXCLUDED.deleted_at,
-                user_id = EXCLUDED.user_id
-            WHERE favorite_trips.updated_at < EXCLUDED.updated_at
+                user_id = EXCLUDED.user_id,
+                version = GREATEST(favorite_trips.version, EXCLUDED.version) + 1
+            WHERE favorite_trips.deleted_at IS NULL
+              AND favorite_trips.updated_at < EXCLUDED.updated_at
             """
         ),
         {"owner": owner, "user_id": user_id, "device_id": device_id},
@@ -317,7 +414,7 @@ async def _bundle(
         await session.execute(
             text(
                 """
-                SELECT s.id, s.name, s.code,
+                SELECT s.id, s.name, s.code, f.version,
                        ST_Y(s.location::geometry) AS lat,
                        ST_X(s.location::geometry) AS lon
                 FROM favorites f
@@ -343,6 +440,7 @@ async def _bundle(
                 lon=stop_lon,
                 distance_m=distance,
                 arrivals=predict_arrivals(graph, snapshot.vehicles, stop_id, now),
+                version=int(row["version"]),
             )
         )
     seen = {stop.id for stop in stops}
@@ -350,18 +448,19 @@ async def _bundle(
         await session.execute(
             text(
                 """
-                SELECT stop_id FROM favorites
+                SELECT stop_id, version FROM favorites
                 WHERE device_id = :owner AND deleted_at IS NULL
                 """
             ),
             {"owner": owner},
         )
-    ).scalars().all()
+    ).mappings().all()
     demo_snapshot = None
-    for stop_id in demo_ids:
-        if int(stop_id) in seen:
+    for row in demo_ids:
+        stop_id = int(row["stop_id"])
+        if stop_id in seen:
             continue
-        stop = DEMO_GRAPH.stops.get(int(stop_id))
+        stop = DEMO_GRAPH.stops.get(stop_id)
         if stop is None:
             continue
         if demo_snapshot is None:
@@ -376,13 +475,14 @@ async def _bundle(
                 lon=stop.lon,
                 distance_m=distance,
                 arrivals=predict_arrivals(DEMO_GRAPH, demo_snapshot.vehicles, stop.id, now),
+                version=int(row["version"]),
             )
         )
     route_rows = (
         await session.execute(
             text(
                 """
-                SELECT r.id, r.short_name, r.long_name, r.transport_type, r.color, f.updated_at
+                SELECT r.id, r.short_name, r.long_name, r.transport_type, r.color, f.updated_at, f.version
                 FROM favorite_routes f
                 JOIN routes r ON r.id = f.route_id
                 WHERE f.device_id = :owner AND f.deleted_at IS NULL
@@ -396,7 +496,7 @@ async def _bundle(
         await session.execute(
             text(
                 """
-                SELECT f.origin_stop_id, f.dest_stop_id, f.updated_at,
+                SELECT f.origin_stop_id, f.dest_stop_id, f.updated_at, f.version,
                        o.name AS origin_name, d.name AS dest_name
                 FROM favorite_trips f
                 JOIN stops o ON o.id = f.origin_stop_id
@@ -418,6 +518,7 @@ async def _bundle(
                 transport_type=row["transport_type"],
                 color=row["color"],
                 updated_at=row["updated_at"],
+                version=int(row["version"]),
             )
             for row in route_rows
         ],
@@ -428,6 +529,7 @@ async def _bundle(
                 origin_name=row["origin_name"],
                 dest_name=row["dest_name"],
                 updated_at=row["updated_at"],
+                version=int(row["version"]),
             )
             for row in trip_rows
         ],

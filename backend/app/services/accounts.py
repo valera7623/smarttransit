@@ -135,7 +135,7 @@ def clean_email(value: str) -> str:
 
 
 def incoming_wins(incoming: datetime, stored: datetime | None) -> bool:
-    """При конфликте остаётся более поздняя правка. Одинаковое время тоже применяем."""
+    """Сравнение двух меток. Синхронизация избранного больше не вызывает эту функцию."""
     if stored is None:
         return True
     left = incoming if incoming.tzinfo else incoming.replace(tzinfo=timezone.utc)
@@ -167,6 +167,7 @@ async def ensure_account_tables() -> None:
         await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now()"))
         await session.execute(text("ALTER TABLE favorites ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()"))
         await session.execute(text("ALTER TABLE favorites ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ"))
+        await session.execute(text("ALTER TABLE favorites ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1"))
         await session.execute(
             text(
                 """
@@ -191,6 +192,7 @@ async def ensure_account_tables() -> None:
                     route_id SMALLINT NOT NULL REFERENCES routes (id) ON DELETE CASCADE,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     deleted_at TIMESTAMPTZ,
+                    version INTEGER NOT NULL DEFAULT 1,
                     UNIQUE (device_id, route_id)
                 )
                 """
@@ -207,11 +209,14 @@ async def ensure_account_tables() -> None:
                     dest_stop_id SMALLINT NOT NULL REFERENCES stops (id) ON DELETE CASCADE,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     deleted_at TIMESTAMPTZ,
+                    version INTEGER NOT NULL DEFAULT 1,
                     UNIQUE (device_id, origin_stop_id, dest_stop_id)
                 )
                 """
             )
         )
+        await session.execute(text("ALTER TABLE favorite_routes ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1"))
+        await session.execute(text("ALTER TABLE favorite_trips ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1"))
         await session.commit()
 
 

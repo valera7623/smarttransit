@@ -145,6 +145,8 @@ class StopOut(BaseModel):
     lon: float
     distance_m: float | None = None
     arrivals: list[ArrivalOut]
+    # Только у избранного. У ближайших остановок поля нет в данных, поэтому null.
+    version: int | None = None
 
 
 class StopBrief(BaseModel):
@@ -254,6 +256,7 @@ class FavoriteRouteOut(BaseModel):
     transport_type: str
     color: str
     updated_at: datetime
+    version: int | None = None
 
 
 class FavoriteTripOut(BaseModel):
@@ -262,9 +265,24 @@ class FavoriteTripOut(BaseModel):
     origin_name: str
     dest_name: str
     updated_at: datetime
+    version: int | None = None
+
+
+class FavoriteRevision(BaseModel):
+    kind: Literal["stop", "route", "trip"]
+    version: int
+    deleted: bool
+    updated_at: datetime
+    conflict: bool = False
+    stop_id: int | None = None
+    route_id: int | None = None
+    origin_stop_id: int | None = None
+    dest_stop_id: int | None = None
 
 
 class FavoriteBundle(BaseModel):
     stops: list[StopOut]
     routes: list[FavoriteRouteOut] = Field(default_factory=list)
     trips: list[FavoriteTripOut] = Field(default_factory=list)
+    revisions: list[FavoriteRevision] = Field(default_factory=list)
+    conflicts: list[FavoriteRevision] = Field(default_factory=list)

@@ -50,6 +50,9 @@ class FavoritesController extends ChangeNotifier {
   bool loading = false;
   String? error;
   final List<_Pending> _pending = [];
+  final Map<int, int> _stopVersion = {};
+  final Map<int, int> _routeVersion = {};
+  final Map<String, int> _tripVersion = {};
 
   bool contains(int stopId) => stops.any((stop) => stop.id == stopId);
   bool containsRoute(int routeId) => routes.any((route) => route.routeId == routeId);
@@ -73,7 +76,12 @@ class FavoritesController extends ChangeNotifier {
         key: 'stop:${stop.id}',
         deleted: removing,
         updatedAt: updatedAt,
-        body: {'stop_id': stop.id, 'updated_at': updatedAt.toIso8601String(), 'deleted': removing},
+        body: {
+          'stop_id': stop.id,
+          'updated_at': updatedAt.toIso8601String(),
+          'deleted': removing,
+          if (_stopVersion[stop.id] != null) 'version': _stopVersion[stop.id],
+        },
       ),
     );
     _emit();
@@ -104,7 +112,12 @@ class FavoritesController extends ChangeNotifier {
         key: 'route:$routeId',
         deleted: removing,
         updatedAt: updatedAt,
-        body: {'route_id': routeId, 'updated_at': updatedAt.toIso8601String(), 'deleted': removing},
+        body: {
+          'route_id': routeId,
+          'updated_at': updatedAt.toIso8601String(),
+          'deleted': removing,
+          if (_routeVersion[routeId] != null) 'version': _routeVersion[routeId],
+        },
       ),
     );
     _emit();
@@ -143,6 +156,7 @@ class FavoritesController extends ChangeNotifier {
           'dest_stop_id': destStopId,
           'updated_at': updatedAt.toIso8601String(),
           'deleted': removing,
+          if (_tripVersion['$originStopId:$destStopId'] != null) 'version': _tripVersion['$originStopId:$destStopId'],
         },
       ),
     );
@@ -165,11 +179,14 @@ class FavoritesController extends ChangeNotifier {
       stops = bundle.stops;
       routes = bundle.routes;
       trips = bundle.trips;
+      _rememberVersions(bundle);
+      // Журнал очищается после ответа. Конфликт не затирается молча:
+      // показываем, что победила серверная копия, и не шлём ту же правку снова.
       _pending.clear();
-      error = null;
+      error = bundle.conflicts.isEmpty ? null : 'На другом устройстве избранное изменилось. Показана серверная копия';
       await _writeCache();
       await cache.write(_journalKey, const []);
-      return null;
+      return error;
     } on ApiException catch (exc) {
       await _writeCache();
       await _writeJournal();
@@ -193,6 +210,7 @@ class FavoritesController extends ChangeNotifier {
       stops = bundle.stops;
       routes = bundle.routes;
       trips = bundle.trips;
+      _rememberVersions(bundle);
     } else if (cached is List) {
       final fetchedAt = DateTime.now().toUtc();
       stops = [
@@ -221,6 +239,27 @@ class FavoritesController extends ChangeNotifier {
 
   Future<void> _writeJournal() async {
     await cache.write(_journalKey, _pending.map((item) => item.toJson()).toList());
+  }
+
+  void _rememberVersions(FavoriteBundle bundle) {
+    for (final stop in bundle.stops) {
+      if (stop.version != null) _stopVersion[stop.id] = stop.version!;
+    }
+    for (final route in bundle.routes) {
+      if (route.version != null) _routeVersion[route.routeId] = route.version!;
+    }
+    for (final trip in bundle.trips) {
+      if (trip.version != null) _tripVersion['${trip.originStopId}:${trip.destStopId}'] = trip.version!;
+    }
+    for (final revision in bundle.revisions) {
+      if (revision.kind == 'stop' && revision.stopId != null) {
+        _stopVersion[revision.stopId!] = revision.version;
+      } else if (revision.kind == 'route' && revision.routeId != null) {
+        _routeVersion[revision.routeId!] = revision.version;
+      } else if (revision.kind == 'trip' && revision.originStopId != null && revision.destStopId != null) {
+        _tripVersion['${revision.originStopId}:${revision.destStopId}'] = revision.version;
+      }
+    }
   }
 
   void _emit() {

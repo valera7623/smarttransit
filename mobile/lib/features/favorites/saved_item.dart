@@ -8,6 +8,7 @@ class SavedRoute {
     required this.transportType,
     required this.color,
     required this.updatedAt,
+    this.version,
   });
 
   final int routeId;
@@ -16,6 +17,7 @@ class SavedRoute {
   final String transportType;
   final String color;
   final DateTime updatedAt;
+  final int? version;
 
   factory SavedRoute.fromJson(Map<String, dynamic> json) {
     return SavedRoute(
@@ -25,6 +27,7 @@ class SavedRoute {
       transportType: json['transport_type'] as String? ?? 'bus',
       color: json['color'] as String? ?? '#152033',
       updatedAt: DateTime.tryParse('${json['updated_at']}')?.toUtc() ?? DateTime.now().toUtc(),
+      version: (json['version'] as num?)?.toInt(),
     );
   }
 
@@ -35,6 +38,7 @@ class SavedRoute {
     'transport_type': transportType,
     'color': color,
     'updated_at': updatedAt.toUtc().toIso8601String(),
+    if (version != null) 'version': version,
   };
 }
 
@@ -45,6 +49,7 @@ class SavedTrip {
     required this.originName,
     required this.destName,
     required this.updatedAt,
+    this.version,
   });
 
   final int originStopId;
@@ -52,6 +57,7 @@ class SavedTrip {
   final String originName;
   final String destName;
   final DateTime updatedAt;
+  final int? version;
 
   factory SavedTrip.fromJson(Map<String, dynamic> json) {
     return SavedTrip(
@@ -60,6 +66,7 @@ class SavedTrip {
       originName: json['origin_name'] as String? ?? '',
       destName: json['dest_name'] as String? ?? '',
       updatedAt: DateTime.tryParse('${json['updated_at']}')?.toUtc() ?? DateTime.now().toUtc(),
+      version: (json['version'] as num?)?.toInt(),
     );
   }
 
@@ -69,22 +76,70 @@ class SavedTrip {
     'origin_name': originName,
     'dest_name': destName,
     'updated_at': updatedAt.toUtc().toIso8601String(),
+    if (version != null) 'version': version,
   };
 }
 
+class FavoriteRevision {
+  const FavoriteRevision({
+    required this.kind,
+    required this.version,
+    required this.deleted,
+    required this.conflict,
+    this.stopId,
+    this.routeId,
+    this.originStopId,
+    this.destStopId,
+  });
+
+  final String kind;
+  final int version;
+  final bool deleted;
+  final bool conflict;
+  final int? stopId;
+  final int? routeId;
+  final int? originStopId;
+  final int? destStopId;
+
+  factory FavoriteRevision.fromJson(Map<String, dynamic> json) {
+    return FavoriteRevision(
+      kind: json['kind'] as String? ?? '',
+      version: (json['version'] as num?)?.toInt() ?? 0,
+      deleted: json['deleted'] == true,
+      conflict: json['conflict'] == true,
+      stopId: (json['stop_id'] as num?)?.toInt(),
+      routeId: (json['route_id'] as num?)?.toInt(),
+      originStopId: (json['origin_stop_id'] as num?)?.toInt(),
+      destStopId: (json['dest_stop_id'] as num?)?.toInt(),
+    );
+  }
+}
+
 class FavoriteBundle {
-  const FavoriteBundle({required this.stops, required this.routes, required this.trips});
+  const FavoriteBundle({
+    required this.stops,
+    required this.routes,
+    required this.trips,
+    this.revisions = const [],
+    this.conflicts = const [],
+  });
 
   final List<Stop> stops;
   final List<SavedRoute> routes;
   final List<SavedTrip> trips;
+  final List<FavoriteRevision> revisions;
+  final List<FavoriteRevision> conflicts;
 
   factory FavoriteBundle.fromJson(Map<String, dynamic> json) {
     final fetchedAt = DateTime.now().toUtc();
     final stops = json['stops'];
     final routes = json['routes'];
     final trips = json['trips'];
+    final revisions = json['revisions'];
+    final conflicts = json['conflicts'];
     return FavoriteBundle(
+      revisions: _revisions(revisions),
+      conflicts: _revisions(conflicts),
       stops: [
         if (stops is List)
           for (final item in stops)
@@ -101,6 +156,14 @@ class FavoriteBundle {
             if (item is Map) SavedTrip.fromJson(Map<String, dynamic>.from(item)),
       ],
     );
+  }
+
+  static List<FavoriteRevision> _revisions(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) FavoriteRevision.fromJson(Map<String, dynamic>.from(item)),
+    ];
   }
 
   Map<String, dynamic> toJson() => {

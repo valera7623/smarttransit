@@ -74,6 +74,7 @@ class Stop {
     required this.distanceM,
     required this.arrivals,
     required this.fetchedAt,
+    this.version,
   });
 
   final int id;
@@ -84,6 +85,7 @@ class Stop {
   final double? distanceM;
   final List<Arrival> arrivals;
   final DateTime fetchedAt;
+  final int? version;
 
   factory Stop.fromJson(Map<String, dynamic> json, {required DateTime fetchedAt}) {
     final raw = json['arrivals'];
@@ -106,6 +108,7 @@ class Stop {
       distanceM: (json['distance_m'] as num?)?.toDouble(),
       arrivals: arrivals,
       fetchedAt: fetchedAt,
+      version: (json['version'] as num?)?.toInt(),
     );
   }
 
@@ -117,6 +120,7 @@ class Stop {
     'lon': lon,
     'distance_m': distanceM,
     'arrivals': arrivals.map((item) => item.toJson()).toList(),
+    if (version != null) 'version': version,
   };
 
   Stop copyWith({List<Arrival>? arrivals, DateTime? fetchedAt}) {
@@ -129,6 +133,7 @@ class Stop {
       distanceM: distanceM,
       arrivals: arrivals ?? this.arrivals,
       fetchedAt: fetchedAt ?? this.fetchedAt,
+      version: version,
     );
   }
 }
