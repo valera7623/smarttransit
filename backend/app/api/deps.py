@@ -1,3 +1,4 @@
+import re
 from collections.abc import AsyncIterator
 from typing import Annotated
 
@@ -62,9 +63,30 @@ async def optional_user(
     return await user_id_from_token(token)
 
 
+# Формат UUIDv4, который пишет клиент. Короткий или предсказуемый ключ не принимаем.
+_DEVICE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def mask_device_id(value: str) -> str:
+    """В лог — только хвост. Полный X-Device-Id туда не пишем."""
+    tail = value[-4:] if len(value) >= 4 else "????"
+    return f"…{tail}"
+
+
 def require_device_id(x_device_id: Annotated[str, Header()]) -> str:
-    value = x_device_id.strip()
-    if not value or len(value) > 64:
+    """X-Device-Id — идентификатор гостя, не аутентификация.
+
+    Кто знает значение, читает и меняет гостевое избранное. Это не пароль
+    и не сессия. Гостевые данные не считаются приватными. После входа
+    избранное переносится на user:{id}, и для этого человека заголовок
+    больше не является ключом записей. Переустановка приложения создаёт
+    новый UUID, старое гостевое избранное к нему не подтягивается.
+
+    Полное значение в access-лог, Caddy и AppLog не писать. Если нужна
+    отладка — mask_device_id.
+    """
+    value = x_device_id.strip().lower()
+    if _DEVICE_ID.fullmatch(value) is None:
         raise HTTPException(status_code=400, detail="Некорректный X-Device-Id")
     return value
 

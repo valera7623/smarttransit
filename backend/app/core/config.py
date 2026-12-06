@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     alert_min_seconds: int = 300
     # loading или partial без нового шага дольше этого срока — сигнал, не смена статуса.
     schedule_stall_seconds: int = 1800
+    # Гостевое избранное. 0 отключает предел.
+    favorite_cap: int = 200
+    favorite_sync_per_minute: int = 30
     # Публичный сервер OSRM подходит для разработки. Свой инстанс задаётся через OSRM_BASE_URL.
     osrm_base_url: str = "https://router.project-osrm.org"
     # spb — живой GTFS-Realtime Петербурга, sim — встроенная демо-сеть Москвы.

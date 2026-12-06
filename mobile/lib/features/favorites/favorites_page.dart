@@ -34,6 +34,14 @@ class FavoritesPage extends StatelessWidget {
         ),
         body: Column(
           children: [
+            if (auth.session == null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  'Без аккаунта избранное привязано к этому телефону. Переустановка его сотрёт. Вход переносит его в аккаунт.',
+                  style: TextStyle(color: context.transit.muted, fontSize: 13),
+                ),
+              ),
             if (auth.session != null && !auth.session!.emailVerified)
               const _Notice('Почта ещё не подтверждена. Пока избранное может не совпасть на другом телефоне.'),
             if (favorites.error != null) _Notice(favorites.error!),

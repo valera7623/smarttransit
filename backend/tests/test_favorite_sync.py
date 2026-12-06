@@ -1,6 +1,16 @@
 from datetime import datetime, timedelta, timezone
 
-from app.services.favorite_sync import FavoriteRecord, apply_favorite, clock_skew_seconds
+import pytest
+from fastapi import HTTPException
+
+from app.api.deps import mask_device_id, require_device_id
+from app.services.favorite_sync import (
+    FavoriteRecord,
+    apply_favorite,
+    clock_skew_seconds,
+    exceeds_favorite_cap,
+    sync_rate_limited,
+)
 
 
 def _at(hour: int, minute: int = 0) -> datetime:
@@ -70,6 +80,23 @@ def test_replaying_the_same_change_is_idempotent() -> None:
     repeated, second = apply_favorite(removed, deleted=True, client_version=1, server_now=_at(16))
     assert second.idempotent
     assert repeated == removed
+
+
+def test_device_id_is_a_uuid_and_is_masked_in_logs() -> None:
+    canonical = "550e8400-e29b-41d4-a716-446655440000"
+    assert require_device_id(canonical.upper()) == canonical
+    masked = mask_device_id(canonical)
+    assert masked.endswith("0000")
+    assert "550e8400" not in masked
+    for raw in ("demo", "device-1", "flow-test", "", "x" * 80):
+        with pytest.raises(HTTPException) as caught:
+            require_device_id(raw)
+        assert caught.value.status_code == 400
+    assert not exceeds_favorite_cap(200, 200)
+    assert exceeds_favorite_cap(201, 200)
+    assert not exceeds_favorite_cap(10_000, 0)
+    assert not sync_rate_limited(30, 30)
+    assert sync_rate_limited(31, 30)
 
 
 def test_old_client_without_version_still_syncs() -> None:

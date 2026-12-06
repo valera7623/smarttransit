@@ -3,17 +3,22 @@
 updated_at ставит сервер. Клиентское время в конфликте не участвует.
 version на строке: совпала — правим, повтор той же правки ничего не меняет,
 устаревшая — в ответе conflicts. Удаление не воскрешает такая правка.
+
+Гость без аккаунта — это X-Device-Id, не вход. Модель угроз: app.api.deps.require_device_id.
 """
 
+import hashlib
 import logging
 from datetime import datetime, timezone
+
+from redis.exceptions import RedisError
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import DeviceDep, GraphDep, RedisDep, SessionDep, UserDep
+from app.api.deps import DeviceDep, GraphDep, RedisDep, SessionDep, UserDep, mask_device_id
 from app.domain.geometry import haversine
 from app.domain.transit import TransitGraph
 from app.schemas.dto import (
@@ -26,11 +31,14 @@ from app.schemas.dto import (
 )
 from app.services.cities import snapshot_key
 from app.services.demo_city import DEMO_GRAPH
+from app.core.config import settings
 from app.services.favorite_sync import (
     CLOCK_SKEW_LOG_SECONDS,
     FavoriteRecord,
     clock_skew_seconds,
     decide_favorite,
+    exceeds_favorite_cap,
+    sync_rate_limited,
 )
 from app.services.live import load_snapshot
 from app.services.predictions import predict_arrivals
@@ -72,6 +80,41 @@ def _owner(user_id: int | None, device_id: str) -> str:
     return f"user:{user_id}" if user_id is not None else device_id
 
 
+async def _limit_sync(redis, device_id: str) -> None:
+    """Частота на один идентификатор. Ключ в Redis — хеш, не сам X-Device-Id."""
+    limit = settings.favorite_sync_per_minute
+    if limit <= 0:
+        return
+    digest = hashlib.sha256(device_id.encode()).hexdigest()[:16]
+    try:
+        key = f"fav:sync:{digest}"
+        count = int(await redis.incr(key))
+        if count == 1 or await redis.ttl(key) < 0:
+            await redis.expire(key, 60)
+    except RedisError:
+        log.warning("favorite sync rate limit skipped id=%s", mask_device_id(device_id))
+        return
+    if sync_rate_limited(count, limit):
+        raise HTTPException(status_code=429, detail="Слишком часто. Подождите минуту")
+
+
+_CAP_SQL = (
+    ("SELECT COUNT(*) FROM favorites WHERE device_id = :owner AND deleted_at IS NULL", "остановок"),
+    ("SELECT COUNT(*) FROM favorite_routes WHERE device_id = :owner AND deleted_at IS NULL", "маршрутов"),
+    ("SELECT COUNT(*) FROM favorite_trips WHERE device_id = :owner AND deleted_at IS NULL", "поездок"),
+)
+
+
+async def _reject_if_over_cap(session: AsyncSession, owner: str) -> None:
+    cap = settings.favorite_cap
+    if cap <= 0:
+        return
+    for sql, label in _CAP_SQL:
+        active = int((await session.execute(text(sql), {"owner": owner})).scalar() or 0)
+        if exceeds_favorite_cap(active, cap):
+            raise HTTPException(status_code=400, detail=f"Не больше {cap} {label} в избранном")
+
+
 def _aware(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
@@ -105,6 +148,7 @@ async def sync_favorites(
     lat: float | None = Query(default=None, ge=-90, le=90),
     lon: float | None = Query(default=None, ge=-180, le=180),
 ) -> FavoriteBundle:
+    await _limit_sync(redis, device_id)
     if user_id is not None:
         await _adopt_device(session, user_id, device_id)
     owner = _owner(user_id, device_id)
@@ -123,6 +167,7 @@ async def sync_favorites(
         if change.origin_stop_id == change.dest_stop_id:
             continue
         revisions.append(await _merge_trip(session, owner, user_id, change))
+    await _reject_if_over_cap(session, owner)
     await session.commit()
     bundle = await _bundle(session, graph, redis, device_id, user_id, lat, lon)
     return bundle.model_copy(
@@ -149,6 +194,7 @@ async def add_favorite(
         user_id,
         StopChange(stop_id=stop_id, updated_at=datetime.now(timezone.utc), deleted=False),
     )
+    await _reject_if_over_cap(session, _owner(user_id, device_id))
     await session.commit()
     return FavoriteChange(stop_id=stop_id, favorite=True)
 

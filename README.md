@@ -51,7 +51,7 @@
 - Данные: PostgreSQL + PostGIS для остановок, Redis для живого снимка и pub/sub.
 - Карта: `flutter_map` и тайлы OpenStreetMap.
 
-Избранное без входа ключуется заголовком `X-Device-Id`. С аккаунтом оно синхронизируется между телефонами.
+Избранное без входа ключуется заголовком `X-Device-Id`. Это идентификатор, не аутентификация: кто знает UUID, читает и меняет гостевое избранное. Клиент пишет UUIDv4 (`Random.secure`) в настройки телефона. Другой формат сервер отвечает 400 и строку не создаёт. Переустановка создаёт новый UUID, старое гостевое избранное не возвращается. После входа оно переносится в аккаунт. На один идентификатор не больше `FAVORITE_CAP` живых остановок, маршрутов и поездок (по умолчанию 200 каждого вида) и не больше `FAVORITE_SYNC_PER_MINUTE` вызовов `POST /favorites/sync` (по умолчанию 30).
 
 ## Запуск сервера
 
@@ -83,8 +83,8 @@ curl -s http://localhost:8000/api/v1/vehicles
 Избранное:
 
 ```bash
-curl -s -H "X-Device-Id: demo" -X PUT http://localhost:8000/api/v1/favorites/4
-curl -s -H "X-Device-Id: demo" http://localhost:8000/api/v1/favorites
+curl -s -H "X-Device-Id: 550e8400-e29b-41d4-a716-446655440000" -X PUT http://localhost:8000/api/v1/favorites/4
+curl -s -H "X-Device-Id: 550e8400-e29b-41d4-a716-446655440000" http://localhost:8000/api/v1/favorites
 ```
 
 Сокет: `ws://localhost:8000/ws/vehicles`.

@@ -21,6 +21,16 @@ from datetime import datetime, timezone
 CLOCK_SKEW_LOG_SECONDS = 120
 
 
+def exceeds_favorite_cap(active: int, cap: int) -> bool:
+    """cap <= 0 отключает предел. Считаются только неудалённые строки одного владельца."""
+    return cap > 0 and active > cap
+
+
+def sync_rate_limited(count: int, limit: int) -> bool:
+    """limit <= 0 отключает частоту. count — сколько sync уже было в текущем окне."""
+    return limit > 0 and count > limit
+
+
 @dataclass(frozen=True)
 class FavoriteRecord:
     version: int
