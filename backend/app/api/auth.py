@@ -133,7 +133,12 @@ async def resend(authorization: Annotated[str | None, Header()] = None) -> AuthR
     if account.email_verified:
         return _auth(account, email_sent=False)
     sent = await _send_link(account)
-    return _auth(account, email_sent=sent)
+    if not sent:
+        raise HTTPException(
+            status_code=502,
+            detail="Почтовый сервер не ответил. Ссылка подтверждения записана в лог API",
+        )
+    return _auth(account, email_sent=True)
 
 
 @router.post("/password", response_model=AuthResponse)

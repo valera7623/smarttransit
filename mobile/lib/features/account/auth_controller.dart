@@ -71,7 +71,7 @@ class AuthController extends ChangeNotifier {
       notifyListeners();
       if (next.emailVerified) return 'Почта уже подтверждена';
       if (next.emailSent) return 'Письмо отправлено. Проверьте почту';
-      return 'Почтовый сервер не настроен. Ссылка записана в лог сервера';
+      return 'Письмо не ушло. Ссылка подтверждения записана в лог сервера';
     } on ApiException catch (exc) {
       return exc.message;
     } catch (error) {

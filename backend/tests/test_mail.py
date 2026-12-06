@@ -53,8 +53,55 @@ def test_confirmation_is_sent_through_smtp(monkeypatch) -> None:
     link = "https://agentbi.online/api/v1/auth/confirm?token=abc"
     assert asyncio.run(mail.send_confirmation("person@example.com", link)) is True
     assert delivered["host"] == "smtp.example.com"
+    assert delivered["port"] == "587"
+    assert delivered.get("tls") == "yes"
     assert delivered["to"] == "person@example.com"
     assert link in delivered["body"]
+
+
+def test_port_465_uses_implicit_ssl(monkeypatch) -> None:
+    used: dict[str, str] = {}
+
+    class FakeSSL:
+        def __init__(self, host: str, port: int, timeout: int = 20) -> None:
+            used["mode"] = "ssl"
+            used["port"] = str(port)
+
+        def __enter__(self) -> "FakeSSL":
+            return self
+
+        def __exit__(self, *args) -> bool:
+            return False
+
+        def login(self, user: str, password: str) -> None:
+            used["user"] = user
+
+        def send_message(self, message: EmailMessage) -> None:
+            used["to"] = str(message["To"])
+
+    class Plain:
+        def __init__(self, *args, **kwargs) -> None:
+            used["mode"] = "plain"
+
+        def __enter__(self) -> "Plain":
+            return self
+
+        def __exit__(self, *args) -> bool:
+            return False
+
+    monkeypatch.setattr(mail.settings, "smtp_host", "smtp.timeweb.ru")
+    monkeypatch.setattr(mail.settings, "smtp_port", 465)
+    monkeypatch.setattr(mail.settings, "smtp_user", "box@example.com")
+    monkeypatch.setattr(mail.settings, "smtp_password", "secret")
+    monkeypatch.setattr(mail.settings, "smtp_from", "SmartTransit <box@example.com>")
+    monkeypatch.setattr(mail.settings, "smtp_tls", True)
+    monkeypatch.setattr(mail.settings, "smtp_ssl", False)
+    monkeypatch.setattr(mail.smtplib, "SMTP_SSL", FakeSSL)
+    monkeypatch.setattr(mail.smtplib, "SMTP", Plain)
+    assert asyncio.run(mail.send_confirmation("person@example.com", "https://agentbi.online/x")) is True
+    assert used["mode"] == "ssl"
+    assert used["port"] == "465"
+    assert used["to"] == "person@example.com"
 
 
 def test_popular_routes_and_schedule_state() -> None:

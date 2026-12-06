@@ -160,7 +160,7 @@ class ApiClient {
   }
 
   Future<AuthSession> resendConfirmation() async {
-    final decoded = await _post('/api/v1/auth/resend', {});
+    final decoded = await _post('/api/v1/auth/resend', {}, timeout: const Duration(seconds: 20));
     if (decoded is! Map) throw ApiException('Неожиданный ответ сервера');
     return AuthSession.fromJson(Map<String, dynamic>.from(decoded));
   }
