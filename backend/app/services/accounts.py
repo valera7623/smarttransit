@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -21,6 +22,9 @@ from app.core.db import SessionLocal
 
 _TOKEN_TTL = 60 * 60 * 24 * 30
 _EMAIL_TTL = timedelta(hours=24)
+# OWASP 2026 для PBKDF2-HMAC-SHA256. Старые записи без числа итераций — 120 000.
+PBKDF2_ITERATIONS = 600_000
+_PBKDF2_LEGACY_ITERATIONS = 120_000
 
 
 @dataclass(frozen=True)
@@ -33,21 +37,49 @@ class Account:
     token_version: int
 
 
-def hash_password(password: str) -> str:
+def hash_password(password: str, *, iterations: int = PBKDF2_ITERATIONS) -> str:
     salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 120_000)
-    return f"pbkdf2${salt.hex()}${digest.hex()}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    return f"pbkdf2${iterations}${salt.hex()}${digest.hex()}"
+
+
+def _parsed_password(stored: str) -> tuple[int, bytes, str] | None:
+    """pbkdf2$итерации$соль$хеш. Старый вид pbkdf2$соль$хеш — это 120 000."""
+    parts = stored.split("$")
+    try:
+        if len(parts) == 3 and parts[0] == "pbkdf2":
+            return _PBKDF2_LEGACY_ITERATIONS, bytes.fromhex(parts[1]), parts[2]
+        if len(parts) == 4 and parts[0] == "pbkdf2":
+            iterations = int(parts[1])
+            if iterations < 1 or iterations > 1_000_000:
+                return None
+            return iterations, bytes.fromhex(parts[2]), parts[3]
+    except ValueError:
+        return None
+    return None
 
 
 def verify_password(password: str, stored: str) -> bool:
-    try:
-        kind, salt_hex, digest_hex = stored.split("$", 2)
-    except ValueError:
+    parsed = _parsed_password(stored)
+    if parsed is None:
         return False
-    if kind != "pbkdf2":
-        return False
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 120_000)
+    iterations, salt, digest_hex = parsed
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
     return hmac.compare_digest(digest.hex(), digest_hex)
+
+
+def password_needs_rehash(stored: str) -> bool:
+    parsed = _parsed_password(stored)
+    return parsed is not None and parsed[0] != PBKDF2_ITERATIONS
+
+
+async def _hash_password(password: str) -> str:
+    # PBKDF2 на 600k занимает доли секунды и не должен стоять на event loop.
+    return await asyncio.to_thread(hash_password, password)
+
+
+async def _verify_password(password: str, stored: str) -> bool:
+    return await asyncio.to_thread(verify_password, password, stored)
 
 
 def make_token(user_id: int, version: int = 0) -> str:
@@ -180,6 +212,7 @@ async def register_account(email: str, name: str, password: str) -> Account:
     title = name.strip()
     if not title:
         raise ValueError("Как к вам обращаться?")
+    password_hash = await _hash_password(password)
     async with SessionLocal() as session:
         exists = await session.scalar(text("SELECT id FROM users WHERE email = :email"), {"email": cleaned})
         if exists:
@@ -193,7 +226,7 @@ async def register_account(email: str, name: str, password: str) -> Account:
                     RETURNING id, email, name, email_verified_at, created_at, token_version
                     """
                 ),
-                {"email": cleaned, "name": title, "password_hash": hash_password(password)},
+                {"email": cleaned, "name": title, "password_hash": password_hash},
             )
         ).mappings().one()
         await session.commit()
@@ -217,8 +250,16 @@ async def login_account(email: str, password: str) -> Account | None:
                 {"email": cleaned},
             )
         ).mappings().first()
-    if row is None or not verify_password(password, row["password_hash"]):
+    if row is None or not await _verify_password(password, row["password_hash"]):
         return None
+    if password_needs_rehash(row["password_hash"]):
+        upgraded = await _hash_password(password)
+        async with SessionLocal() as session:
+            await session.execute(
+                text("UPDATE users SET password_hash = :password_hash WHERE id = :id"),
+                {"id": row["id"], "password_hash": upgraded},
+            )
+            await session.commit()
     return _account(row)
 
 
@@ -332,8 +373,10 @@ async def change_password(user_id: int, current: str, new: str) -> Account | Non
                 {"id": user_id},
             )
         ).mappings().first()
-        if row is None or not verify_password(current, row["password_hash"]):
-            return None
+    if row is None or not await _verify_password(current, row["password_hash"]):
+        return None
+    password_hash = await _hash_password(new)
+    async with SessionLocal() as session:
         await session.execute(
             text(
                 """
@@ -342,7 +385,7 @@ async def change_password(user_id: int, current: str, new: str) -> Account | Non
                 WHERE id = :id
                 """
             ),
-            {"id": user_id, "password_hash": hash_password(new)},
+            {"id": user_id, "password_hash": password_hash},
         )
         await session.commit()
     return await account_by_id(user_id)

@@ -1,6 +1,23 @@
+import asyncio
+import hashlib
+import os
+import time
 from datetime import datetime, timezone
 
-from app.services.accounts import clean_email, hash_email_token, incoming_wins, make_token, parse_token
+from app.services import accounts
+from app.services.accounts import (
+    PBKDF2_ITERATIONS,
+    clean_email,
+    hash_email_token,
+    hash_password,
+    incoming_wins,
+    login_account,
+    make_token,
+    parse_token,
+    password_needs_rehash,
+    register_account,
+    verify_password,
+)
 
 
 def test_newer_favorite_wins_the_conflict() -> None:
@@ -20,6 +37,127 @@ def test_email_token_is_stored_as_a_hash() -> None:
 def test_token_carries_the_session_version() -> None:
     token = make_token(4, version=3)
     assert parse_token(token) == (4, 3)
+
+
+def _legacy_hash(password: str) -> str:
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 120_000)
+    return f"pbkdf2${salt.hex()}${digest.hex()}"
+
+
+class _Rows:
+    def __init__(self, row):
+        self._row = row
+
+    def mappings(self) -> "_Rows":
+        return self
+
+    def first(self):
+        return self._row
+
+    def one(self):
+        return self._row
+
+
+class _Session:
+    def __init__(self, store: dict) -> None:
+        self.store = store
+
+    async def __aenter__(self) -> "_Session":
+        return self
+
+    async def __aexit__(self, *args) -> bool:
+        return False
+
+    async def scalar(self, statement, params=None):
+        return self.store.get("exists")
+
+    async def execute(self, statement, params=None):
+        sql = str(statement)
+        if "UPDATE" in sql or "INSERT" in sql:
+            self.store["saved_hash"] = params["password_hash"]
+            if "INSERT" in sql:
+                return _Rows(
+                    {
+                        "id": 1,
+                        "email": params["email"],
+                        "name": params["name"],
+                        "email_verified_at": None,
+                        "created_at": None,
+                        "token_version": 0,
+                    }
+                )
+        return _Rows(self.store.get("row"))
+
+    async def commit(self) -> None:
+        self.store["committed"] = True
+
+
+def test_new_password_uses_600k() -> None:
+    stored = hash_password("secret-pass")
+    assert stored.split("$")[1] == str(PBKDF2_ITERATIONS)
+    assert verify_password("secret-pass", stored)
+    assert not password_needs_rehash(stored)
+
+
+def test_legacy_hash_still_matches_and_asks_for_rehash() -> None:
+    stored = _legacy_hash("secret-pass")
+    assert verify_password("secret-pass", stored)
+    assert not verify_password("other-pass", stored)
+    assert password_needs_rehash(stored)
+
+
+def test_login_rehashes_a_legacy_password(monkeypatch) -> None:
+    legacy = _legacy_hash("secret-pass")
+    store = {
+        "row": {
+            "id": 7,
+            "email": "person@example.com",
+            "name": "Person",
+            "password_hash": legacy,
+            "email_verified_at": None,
+            "created_at": None,
+            "token_version": 0,
+        }
+    }
+    monkeypatch.setattr(accounts, "SessionLocal", lambda: _Session(store))
+    account = asyncio.run(login_account("person@example.com", "secret-pass"))
+    assert account is not None and account.id == 7
+    assert store["committed"] is True
+    saved = store["saved_hash"]
+    assert saved.split("$")[1] == "600000"
+    assert verify_password("secret-pass", saved)
+    assert not password_needs_rehash(saved)
+
+
+def test_register_stores_600k(monkeypatch) -> None:
+    store: dict = {}
+    monkeypatch.setattr(accounts, "SessionLocal", lambda: _Session(store))
+    account = asyncio.run(register_account("person@example.com", "Person", "secret-pass"))
+    assert account is not None
+    assert store["saved_hash"].split("$")[1] == "600000"
+
+
+def test_hashing_runs_off_the_event_loop(monkeypatch) -> None:
+    def slow_pbkdf2(*args, **kwargs):
+        time.sleep(0.2)
+        return b"ab" * 16
+
+    monkeypatch.setattr(accounts.hashlib, "pbkdf2_hmac", slow_pbkdf2)
+
+    async def run() -> float:
+        started = time.monotonic()
+
+        async def tick() -> None:
+            await asyncio.sleep(0.05)
+            store.append(time.monotonic() - started)
+
+        store: list[float] = []
+        await asyncio.gather(accounts._hash_password("secret-pass"), tick())
+        return store[0]
+
+    elapsed = asyncio.run(run())
+    assert elapsed < 0.15
 
 
 def test_email_must_have_a_domain() -> None:
