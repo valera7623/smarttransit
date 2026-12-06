@@ -26,7 +26,14 @@ from app.services.gtfs_import import (
     store_shapes,
 )
 from app.services.planner import build_network
-from app.services.schedule_import import ensure_schedule_tables, import_schedule, schedule_is_ready
+from app.services.alerts import ScheduleAlerter
+from app.services.schedule_import import (
+    ensure_schedule_tables,
+    import_schedule,
+    read_schedule_status,
+    remember_schedule_error,
+    schedule_is_ready,
+)
 from app.services.simulator import Simulator
 from app.services.spb_feed import SpbClient, SpbFeed
 
@@ -78,6 +85,7 @@ async def lifespan(app: FastAPI):
     worker_stop = None
     task = None
     schedule_task = None
+    schedule_watch = None
     demo_task = None
     demo_stop = None
     client = None
@@ -94,6 +102,7 @@ async def lifespan(app: FastAPI):
         app.state.spb_feed = feed
         task = asyncio.create_task(feed.run(), name="spb-feed")
         schedule_task = asyncio.create_task(_load_schedule(), name="schedule")
+        schedule_watch = asyncio.create_task(_watch_schedule(), name="schedule-watch")
         demo = Simulator(
             DEMO_GRAPH,
             redis,
@@ -123,6 +132,10 @@ async def lifespan(app: FastAPI):
             schedule_task.cancel()
             with suppress(asyncio.CancelledError):
                 await schedule_task
+        if schedule_watch is not None:
+            schedule_watch.cancel()
+            with suppress(asyncio.CancelledError):
+                await schedule_watch
         if demo_stop is not None:
             demo_stop()
         if demo_task is not None:
@@ -195,8 +208,20 @@ async def _load_schedule() -> None:
             settings.gtfs_max_age_hours,
         )
         await import_schedule(payload)
-    except Exception:
+    except Exception as exc:
+        await remember_schedule_error(exc)
         log.exception("schedule import failed; realtime feed stays available")
+
+
+async def _watch_schedule() -> None:
+    """Отдельная задача: зависший INSERT не должен мешать заметить паузу."""
+    alerter = ScheduleAlerter()
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await alerter.observe(await read_schedule_status())
+        except Exception:
+            log.exception("schedule stall check failed")
 
 
 async def _import_spb_catalog() -> None:

@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     # Пустой URL не шлёт алерты наружу, только пишет их в лог.
     alert_webhook_url: str = ""
     alert_min_seconds: int = 300
+    # loading или partial без нового шага дольше этого срока — сигнал, не смена статуса.
+    schedule_stall_seconds: int = 1800
     # Публичный сервер OSRM подходит для разработки. Свой инстанс задаётся через OSRM_BASE_URL.
     osrm_base_url: str = "https://router.project-osrm.org"
     # spb — живой GTFS-Realtime Петербурга, sim — встроенная демо-сеть Москвы.

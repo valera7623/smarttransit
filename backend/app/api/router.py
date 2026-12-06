@@ -56,13 +56,24 @@ async def meta(city: CityDep) -> MetaOut:
 
 @router.get("/schedule/status", response_model=ScheduleStatusOut, tags=["system"])
 async def schedule_status() -> ScheduleStatusOut:
-    state, calls, stops, rows = await read_schedule_status()
+    progress = await read_schedule_status()
     return ScheduleStatusOut(
-        state=state,
-        calls=calls,
-        stops=stops,
-        rows=rows,
-        message=schedule_status_message(state, calls=calls, stops=stops, rows=rows),
+        state=progress.state,
+        calls=progress.calls,
+        stops=progress.stops,
+        rows=progress.rows,
+        last_error=progress.last_error,
+        last_progress_at=progress.last_progress_at,
+        batches_done=progress.batches_done,
+        batches_total=progress.batches_total,
+        message=schedule_status_message(
+            progress.state,
+            calls=progress.calls,
+            stops=progress.stops,
+            rows=progress.rows,
+            batches_done=progress.batches_done,
+            batches_total=progress.batches_total,
+        ),
     )
 
 

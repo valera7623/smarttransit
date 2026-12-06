@@ -33,6 +33,11 @@ class ScheduleStatusOut(BaseModel):
     # Сколько строк stop_times уже разобрано. 0, если импорт ещё не писал прогресс.
     rows: int = 0
     message: str = ""
+    # Пустые поля не меняют старый контракт: клиент может их не читать.
+    last_error: str | None = None
+    last_progress_at: datetime | None = None
+    batches_done: int = 0
+    batches_total: int | None = None
 
 
 class MetaOut(BaseModel):

@@ -1,12 +1,17 @@
 import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 from app.services import mail
 from app.services.accounts import password_change_problem
 from app.services.schedule_import import (
+    ScheduleProgress,
     departures_as_list,
     interpret_schedule_state,
     priority_route_ids,
+    schedule_failure_text,
+    schedule_stall_reason,
     schedule_status_message,
 )
 
@@ -136,6 +141,49 @@ def test_schedule_status_names_progress() -> None:
     ready = schedule_status_message("ready", calls=10, stops=4, rows=10)
     assert ready.startswith("Расписание загружено")
     assert schedule_status_message("absent", calls=0, stops=0, rows=0) == "Расписание ещё не загружено"
+
+
+def test_schedule_stall_is_visible_and_not_repeated(caplog, monkeypatch) -> None:
+    now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+    assert schedule_stall_reason("ready", now - timedelta(hours=2), now, after_seconds=1800) is None
+    assert schedule_stall_reason("loading", now - timedelta(minutes=5), now, after_seconds=1800) is None
+    assert schedule_stall_reason("partial", None, now, after_seconds=1800) is None
+    stalled = schedule_stall_reason("partial", now - timedelta(minutes=31), now, after_seconds=1800)
+    assert stalled is not None
+    assert "partial" in stalled
+    assert "31" in stalled
+    broken = schedule_failure_text(ValueError("bad departures '{19800,нет}'"))
+    assert broken.startswith("ValueError:")
+    assert "нет" in broken
+    assert "\n" not in broken
+    loading = schedule_status_message("loading", calls=0, stops=0, rows=1000, batches_done=2)
+    assert "Пачка 2." in loading
+    assert "1000" in loading
+    partial = schedule_status_message("partial", calls=1, stops=1, rows=1, batches_done=4, batches_total=9)
+    assert "Пачка 4 из 9." in partial
+
+    from app.services.alerts import ScheduleAlerter
+
+    monkeypatch.setattr("app.services.alerts.settings.alert_webhook_url", "")
+    monkeypatch.setattr("app.services.alerts.settings.alert_min_seconds", 300)
+    monkeypatch.setattr("app.services.alerts.settings.schedule_stall_seconds", 1800)
+    progress = ScheduleProgress(
+        state="loading",
+        calls=0,
+        stops=0,
+        rows=10,
+        last_error=broken,
+        last_progress_at=datetime.now(timezone.utc) - timedelta(minutes=40),
+        batches_done=1,
+    )
+    alerter = ScheduleAlerter()
+    with caplog.at_level(logging.WARNING, logger="app.services.alerts"):
+        first = asyncio.run(alerter.observe(progress))
+        warned = [record for record in caplog.records if record.levelno >= logging.WARNING]
+        asyncio.run(alerter.observe(progress))
+        warned_again = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert first is not None and "loading" in first
+    assert len(warned_again) == len(warned)
 
 
 def test_password_change_rejects_weak_or_same() -> None:

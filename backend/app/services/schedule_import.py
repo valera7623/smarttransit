@@ -9,7 +9,8 @@ from __future__ import annotations
 import io
 import logging
 import zipfile
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import Integer, bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -132,8 +133,17 @@ def interpret_schedule_state(meta: str | None, stored_calls: int) -> str:
     return "absent"
 
 
-def schedule_status_message(state: str, *, calls: int, stops: int, rows: int) -> str:
+def schedule_status_message(
+    state: str,
+    *,
+    calls: int,
+    stops: int,
+    rows: int,
+    batches_done: int = 0,
+    batches_total: int | None = None,
+) -> str:
     """Текст для клиента и /schedule/status. Числа берутся из уже записанного прогресса."""
+    batch = _batch_note(batches_done, batches_total)
     if state == "ready":
         if stops:
             return f"Расписание загружено: {stops} остановок, {calls} записей"
@@ -141,12 +151,61 @@ def schedule_status_message(state: str, *, calls: int, stops: int, rows: int) ->
     if state == "partial":
         progress = f" разобрано {rows} отправлений." if rows else ""
         places = f"{stops} остановок" if stops else "основные маршруты"
-        return f"Расписание уже есть: {places}.{progress} Полная загрузка ещё идёт"
+        return f"Расписание уже есть: {places}.{progress}{batch} Полная загрузка ещё идёт"
     if state == "loading":
         if rows:
-            return f"Расписание загружается… разобрано {rows} отправлений"
+            pause = "." if batch else ""
+            return f"Расписание загружается… разобрано {rows} отправлений{pause}{batch}"
+        if batch:
+            return f"Расписание загружается…{batch}"
         return "Расписание загружается…"
     return "Расписание ещё не загружено"
+
+
+def _batch_note(batches_done: int, batches_total: int | None) -> str:
+    if batches_done <= 0:
+        return ""
+    total = f" из {batches_total}" if batches_total else ""
+    return f" Пачка {batches_done}{total}."
+
+
+def schedule_failure_text(exc: BaseException) -> str:
+    """Короткий текст для last_error. Полный traceback остаётся в логе worker."""
+    detail = " ".join(str(exc).split())
+    if not detail or detail == exc.__class__.__name__:
+        return exc.__class__.__name__[:500]
+    return f"{exc.__class__.__name__}: {detail}"[:500]
+
+
+def schedule_stall_reason(
+    state: str,
+    last_progress_at: datetime | None,
+    now: datetime,
+    *,
+    after_seconds: int,
+) -> str | None:
+    """loading и partial без нового успешного шага дольше порога — импорт застрял."""
+    if state not in {"loading", "partial"} or last_progress_at is None or after_seconds <= 0:
+        return None
+    progress = last_progress_at if last_progress_at.tzinfo else last_progress_at.replace(tzinfo=timezone.utc)
+    current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    lag = current - progress
+    if lag < timedelta(seconds=after_seconds):
+        return None
+    minutes = max(1, int(lag.total_seconds() // 60))
+    return f"Импорт расписания не двигается: {state}, пауза {minutes} мин"
+
+
+@dataclass(frozen=True)
+class ScheduleProgress:
+    state: str
+    calls: int
+    stops: int
+    rows: int
+    last_error: str | None = None
+    last_progress_at: datetime | None = None
+    batches_done: int = 0
+    batches_total: int | None = None
 
 
 async def schedule_is_ready() -> bool:
@@ -170,15 +229,23 @@ async def import_schedule(payload: bytes) -> None:
         }
     if len(routes) < 10 or len(stops) < 10:
         log.info("schedule import skipped: catalog is not ready")
+        await remember_schedule_error(RuntimeError("Каталог маршрутов ещё не готов, импорт расписания пропущен"))
         return
-    await _set_meta("loading", rows=0)
-    log.info("schedule import started, routes=%s stops=%s", len(routes), len(stops))
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        await _store_calendar(archive, routes)
-        await _store_calls(archive, routes, stops)
-    await _set_meta("ready")
-    clear_calendar_cache()
-    log.info("schedule phase=ready")
+    try:
+        await _set_meta("loading", rows=0)
+        await _note_progress(batches_done=0, clear_error=True)
+        await _write_meta({"schedule_batches_total": ""})
+        log.info("schedule import started, routes=%s stops=%s", len(routes), len(stops))
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            await _store_calendar(archive, routes)
+            seen, batches_done = await _store_calls(archive, routes, stops)
+        await _set_meta("ready", rows=seen)
+        await _note_progress(rows=seen, batches_done=batches_done, batches_total=batches_done, clear_error=True)
+        clear_calendar_cache()
+        log.info("schedule phase=ready kept=%s batches=%s", seen, batches_done)
+    except Exception as exc:
+        await remember_schedule_error(exc)
+        raise
 
 
 async def _store_calendar(archive: zipfile.ZipFile, routes: dict[str, int]) -> None:
@@ -271,10 +338,10 @@ def _service_ids(archive: zipfile.ZipFile, routes: dict[str, int]) -> set[str]:
     return found
 
 
-async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: dict[str, int]) -> None:
+async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: dict[str, int]) -> tuple[int, int]:
     if "trips.txt" not in archive.namelist() or "stop_times.txt" not in archive.namelist():
         log.warning("gtfs has no trips or stop_times")
-        return
+        return 0, 0
     trips: dict[str, tuple[int, str]] = {}
     trip_counts: dict[str, int] = {}
     for row in _csv(archive, "trips.txt"):
@@ -291,6 +358,7 @@ async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: 
     batch: dict[tuple[int, int, str], set[int]] = {}
     priority_batch: dict[tuple[int, int, str], set[int]] = {}
     seen = 0
+    batches_done = 0
     partial = False
     for row in _csv(archive, "stop_times.txt"):
         trip = trips.get(row.get("trip_id", "").strip())
@@ -309,84 +377,144 @@ async def _store_calls(archive: zipfile.ZipFile, routes: dict[str, int], stops: 
         # Популярные маршруты сбрасываем чаще, чтобы прогноз открылся до конца zip.
         if len(priority_batch) >= PRIORITY_BATCH:
             await _flush(priority_batch)
+            batches_done += 1
             for done in priority_batch:
                 batch.pop(done, None)
             priority_batch = {}
             if not partial:
                 partial = True
                 await _set_meta("partial", rows=seen)
-                log.info("schedule phase=priority kept=%s routes=%s", seen, len(priority))
+                log.info("schedule phase=priority kept=%s routes=%s batch=%s", seen, len(priority), batches_done)
+            await _note_progress(rows=seen, batches_done=batches_done)
         if len(batch) >= 4000:
             await _flush(batch)
+            batches_done += 1
             batch = {}
+            await _note_progress(rows=seen, batches_done=batches_done)
         if seen % 100_000 == 0:
             # Счётчик в app_meta, чтобы /schedule/status не ждал конца zip.
-            await _remember_rows(seen)
-            log.info("schedule phase=%s kept=%s", "priority" if not partial else "calls", seen)
-    await _flush(priority_batch)
-    await _flush(batch)
+            await _note_progress(rows=seen, batches_done=batches_done)
+            log.info("schedule phase=%s kept=%s batch=%s", "priority" if not partial else "calls", seen, batches_done)
+    if priority_batch:
+        await _flush(priority_batch)
+        batches_done += 1
+    if batch:
+        await _flush(batch)
+        batches_done += 1
     if not partial and seen:
         await _set_meta("partial", rows=seen)
-    elif seen:
-        await _remember_rows(seen)
-    log.info("schedule phase=calls finished kept=%s", seen)
+    await _note_progress(rows=seen, batches_done=batches_done)
+    log.info("schedule phase=calls finished kept=%s batches=%s", seen, batches_done)
+    return seen, batches_done
 
 
-async def read_schedule_status() -> tuple[str, int, int, int]:
+async def read_schedule_status() -> ScheduleProgress:
     try:
         async with SessionLocal() as session:
             meta = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule'"))
             rows_raw = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule_rows'"))
+            error_raw = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule_error'"))
+            progress_raw = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule_progress_at'"))
+            done_raw = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule_batches_done'"))
+            total_raw = await session.scalar(text("SELECT value FROM app_meta WHERE key = 'schedule_batches_total'"))
             calls = int(await session.scalar(text("SELECT COUNT(*) FROM scheduled_calls")) or 0)
             stops = int(await session.scalar(text("SELECT COUNT(DISTINCT stop_id) FROM scheduled_calls")) or 0)
     except Exception:
         log.warning("schedule status unavailable", exc_info=True)
-        return "absent", 0, 0, 0
-    rows = 0
-    if rows_raw is not None:
-        try:
-            rows = int(rows_raw)
-        except (TypeError, ValueError):
-            rows = 0
-    return interpret_schedule_state(None if meta is None else str(meta), calls), calls, stops, rows
+        return ScheduleProgress(state="absent", calls=0, stops=0, rows=0)
+    error = str(error_raw).strip() if error_raw else ""
+    return ScheduleProgress(
+        state=interpret_schedule_state(None if meta is None else str(meta), calls),
+        calls=calls,
+        stops=stops,
+        rows=_parse_count(rows_raw),
+        last_error=error or None,
+        last_progress_at=_parse_progress_at(None if progress_raw is None else str(progress_raw)),
+        batches_done=_parse_count(done_raw),
+        batches_total=_parse_optional_count(total_raw),
+    )
 
 
-async def _remember_rows(rows: int) -> None:
+def _parse_count(raw: object) -> int:
+    parsed = _parse_optional_count(raw)
+    return 0 if parsed is None else parsed
+
+
+def _parse_optional_count(raw: object) -> int | None:
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return int(str(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_progress_at(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+async def remember_schedule_error(exc: BaseException) -> None:
+    try:
+        await _write_meta({"schedule_error": schedule_failure_text(exc)})
+    except Exception:
+        log.warning("schedule error was not stored", exc_info=True)
+
+
+def _clock() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _note_progress(
+    *,
+    rows: int | None = None,
+    batches_done: int | None = None,
+    batches_total: int | None = None,
+    clear_error: bool = False,
+) -> None:
+    values = {"schedule_progress_at": _clock()}
+    if rows is not None:
+        values["schedule_rows"] = str(rows)
+    if batches_done is not None:
+        values["schedule_batches_done"] = str(batches_done)
+    if batches_total is not None:
+        values["schedule_batches_total"] = str(batches_total)
+    if clear_error:
+        values["schedule_error"] = ""
+    await _write_meta(values)
+
+
+async def _write_meta(values: dict[str, str]) -> None:
+    if not values:
+        return
     async with SessionLocal() as session:
         await session.execute(
             text(
                 """
-                INSERT INTO app_meta (key, value) VALUES ('schedule_rows', :value)
+                INSERT INTO app_meta (key, value)
+                VALUES (:key, :value)
                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
                 """
             ),
-            {"value": str(rows)},
+            [{"key": key, "value": value} for key, value in values.items()],
         )
         await session.commit()
 
 
 async def _set_meta(value: str, *, rows: int | None = None) -> None:
-    async with SessionLocal() as session:
-        await session.execute(
-            text(
-                """
-                INSERT INTO app_meta (key, value) VALUES ('schedule', :value)
-                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-                """
-            ),
-            {"value": value},
-        )
-        if rows is not None:
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO app_meta (key, value) VALUES ('schedule_rows', :value)
-                    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-                    """
-                ),
-                {"value": str(rows)},
-            )
-        await session.commit()
+    values = {"schedule": value, "schedule_progress_at": _clock()}
+    if rows is not None:
+        values["schedule_rows"] = str(rows)
+    if value in ("loading", "partial", "ready"):
+        values["schedule_error"] = ""
+    await _write_meta(values)
     if value in ("partial", "ready"):
         clear_calendar_cache()
 

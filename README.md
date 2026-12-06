@@ -111,7 +111,7 @@ curl -s -H "X-Device-Id: demo" http://localhost:8000/api/v1/favorites
 curl -s http://127.0.0.1:8096/api/v1/schedule/status
 ```
 
-`loading` — импорт ещё не записал отправления. `partial` — прогноз уже есть по самым частым маршрутам. `ready` — файл GTFS разобран целиком. В ответе есть `rows` (сколько отправлений уже разобрано) и `message` с числом остановок. Пока статус не `ready`, экран поездки показывает этот текст.
+`loading` — импорт ещё не записал отправления. `partial` — прогноз уже есть по самым частым маршрутам. `ready` — файл GTFS разобран целиком. В ответе есть `rows` (сколько отправлений уже разобрано), `message` с числом остановок и, для отладки, `last_error`, `last_progress_at`, `batches_done`, `batches_total`. Клиент эти четыре поля не показывает. Если `loading` или `partial` не двигаются дольше `SCHEDULE_STALL_SECONDS` (по умолчанию 30 минут), worker пишет предупреждение и, когда задан `ALERT_WEBHOOK_URL`, шлёт событие `schedule_stalled`.
 
 ## Тесты
 
