@@ -43,6 +43,10 @@ class MetaOut(BaseModel):
     city_id: str = "spb"
     center: MapCenter
     attribution: str
+    data_source_name: str = ""
+    data_source_url: str = ""
+    data_license: str = ""
+    data_attribution_text: str = ""
     cities: list[CityOut] = Field(default_factory=list)
 
 
@@ -95,11 +99,19 @@ class VehicleSnapshot(BaseModel):
     message: str | None = None
     vehicles: list[VehicleOut] = Field(default_factory=list)
     feed: FeedStatusOut | None = None
+    data_source_name: str = ""
+    data_source_url: str = ""
+    data_license: str = ""
+    data_attribution_text: str = ""
 
 
 class Heartbeat(BaseModel):
     type: Literal["heartbeat"] = "heartbeat"
     server_time: datetime
+    data_source_name: str = ""
+    data_source_url: str = ""
+    data_license: str = ""
+    data_attribution_text: str = ""
 
 
 class ArrivalOut(BaseModel):

@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 
 from app.schemas.dto import ArrivalOut
+from app.services.cities import MOSCOW, SPB, source_payload
 from app.services.feed_quality import alert_events, disappearance_notice, feed_is_degraded, measure_feed
 from app.services.live import claim_feed_leader, outage_overlay, runs_ingest
 from app.services.schedule import (
@@ -11,6 +12,18 @@ from app.services.schedule import (
     weekday_mask,
 )
 from tests.helpers import make_vehicle, utc
+
+
+def test_spb_source_is_named_in_meta_fields() -> None:
+    fields = source_payload(SPB)
+    assert fields["data_source_name"].startswith("Комитет по транспорту Санкт-Петербурга")
+    assert "Организатор перевозок" in fields["data_source_name"]
+    assert fields["data_source_url"] == "https://transport.orgp.spb.ru"
+    assert fields["data_license"] == "Open Government Data License"
+    assert fields["data_attribution_text"] == "Данные: Комитет по транспорту СПб"
+    demo = source_payload(MOSCOW)
+    assert "Санкт-Петербурга" not in demo["data_source_name"]
+    assert demo["data_source_url"] == ""
 
 
 def test_feed_summary_uses_reliable_vehicles_and_median_age() -> None:

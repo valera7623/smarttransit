@@ -9,6 +9,7 @@ import '../settings/display_settings.dart';
 import '../stops/stops_controller.dart';
 import '../vehicles/realtime_controller.dart';
 import '../../shared/format.dart';
+import '../../shared/source_credit.dart';
 import '../arrivals/arrival_mode.dart';
 import '../favorites/favorites_controller.dart';
 import 'auth_controller.dart';
@@ -71,6 +72,8 @@ class _AccountPageState extends State<AccountPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const _DataSourceSection(),
+          const SizedBox(height: 20),
           if (session != null) ...[
             Text(session.name.isEmpty ? 'Аккаунт' : session.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
@@ -290,6 +293,44 @@ class _AccountPageState extends State<AccountPage> {
   }
 }
 
+class _DataSourceSection extends StatelessWidget {
+  const _DataSourceSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final source = context.watch<RealtimeController>();
+    final name = source.sourceName.trim();
+    final url = source.sourceUrl.trim();
+    final license = source.sourceLicense.trim();
+    final muted = TextStyle(color: context.transit.muted, fontSize: 13, height: 1.35);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('О приложении', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 4),
+        const Text('Правовая информация', style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        Text(
+          name.isEmpty ? source.attribution : 'Данные о маршрутах и движении транспорта предоставлены: $name.',
+          style: muted,
+        ),
+        if (url.isNotEmpty)
+          TextButton(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.only(top: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              alignment: Alignment.centerLeft,
+            ),
+            onPressed: () => openSourceUrl(url),
+            child: Text(url),
+          ),
+        if (license.isNotEmpty) Text('Лицензия: $license', style: muted),
+      ],
+    );
+  }
+}
+
 class _Preferences extends StatelessWidget {
   const _Preferences();
 
@@ -299,7 +340,6 @@ class _Preferences extends StatelessWidget {
     final city = context.watch<CityController>();
     final realtime = context.watch<RealtimeController>();
     final favorites = context.watch<FavoritesController>();
-    final palette = context.transit;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -321,8 +361,6 @@ class _Preferences extends StatelessWidget {
               ),
           ],
         ),
-        const SizedBox(height: 8),
-        Text(realtime.attribution, style: TextStyle(color: palette.muted)),
         const SizedBox(height: 8),
         SegmentedButton<ThemeMode>(
           segments: const [

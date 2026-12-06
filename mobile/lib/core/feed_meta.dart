@@ -29,6 +29,9 @@ class FeedMeta {
     required this.city,
     required this.cityId,
     required this.attribution,
+    required this.sourceName,
+    required this.sourceUrl,
+    required this.sourceLicense,
     required this.cities,
   });
 
@@ -37,7 +40,12 @@ class FeedMeta {
   final double lon;
   final String city;
   final String cityId;
+  // Текст с /meta. Запасные строки ниже совпадают с backend/app/services/cities.py
+  // и нужны только пока ответ ещё не пришёл.
   final String attribution;
+  final String sourceName;
+  final String sourceUrl;
+  final String sourceLicense;
   final List<CityInfo> cities;
 
   static const fallback = FeedMeta(
@@ -46,12 +54,21 @@ class FeedMeta {
     lon: 30.3351,
     city: 'Санкт-Петербург',
     cityId: 'spb',
-    attribution: 'Портал общественного транспорта Санкт-Петербурга',
+    attribution: 'Данные: Комитет по транспорту СПб',
+    sourceName: 'Комитет по транспорту Санкт-Петербурга (СПб ГКУ «Организатор перевозок»)',
+    sourceUrl: 'https://transport.orgp.spb.ru',
+    sourceLicense: 'Open Government Data License',
     cities: [
       CityInfo(id: 'spb', name: 'Санкт-Петербург', kind: 'live', lat: 59.9343, lon: 30.3351),
       CityInfo(id: 'moscow', name: 'Москва', kind: 'demo', lat: 55.758, lon: 37.620),
     ],
   );
+
+  static String? _text(Object? raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   static List<CityInfo> _cities(Object? raw) {
     final parsed = <CityInfo>[
@@ -73,7 +90,10 @@ class FeedMeta {
       lon: center is Map ? (center['lon'] as num?)?.toDouble() ?? fallback.lon : fallback.lon,
       city: json['city'] as String? ?? fallback.city,
       cityId: json['city_id'] as String? ?? fallback.cityId,
-      attribution: json['attribution'] as String? ?? fallback.attribution,
+      attribution: _text(json['data_attribution_text']) ?? _text(json['attribution']) ?? fallback.attribution,
+      sourceName: _text(json['data_source_name']) ?? '',
+      sourceUrl: _text(json['data_source_url']) ?? '',
+      sourceLicense: _text(json['data_license']) ?? '',
       cities: _cities(json['cities']),
     );
   }

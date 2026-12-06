@@ -11,6 +11,7 @@ import '../../core/freshness/freshness.dart';
 import '../../core/location/location_service.dart';
 import '../../core/theme.dart';
 import '../../shared/connection_banner.dart';
+import '../../shared/source_credit.dart';
 import '../arrivals/arrivals_sheet.dart';
 import '../routes/transit_route.dart';
 import '../stops/stop.dart';
@@ -245,6 +246,11 @@ class _MapPageState extends State<MapPage> {
           builder: (context, scrollController) {
             return NearbySheet(scrollController: scrollController);
           },
+        ),
+        const Positioned(
+          left: 8,
+          bottom: 8,
+          child: SourceCredit(compact: true),
         ),
       ],
     );

@@ -35,6 +35,21 @@ void main() {
     expect(meta.cityId, 'moscow');
     expect(meta.cities.map((city) => city.id), ['spb', 'moscow']);
     expect(meta.policy.staleBelow, 120);
+    expect(meta.attribution, 'демо');
+    expect(meta.sourceName, isEmpty);
+  });
+
+  test('meta attribution comes from the data source fields', () {
+    final meta = FeedMeta.fromJson({
+      'data_source_name': 'Комитет по транспорту Санкт-Петербурга',
+      'data_source_url': 'https://transport.orgp.spb.ru',
+      'data_license': 'Open Government Data License',
+      'data_attribution_text': 'Данные: Комитет по транспорту СПб',
+      'attribution': 'старая подпись',
+    });
+    expect(meta.attribution, 'Данные: Комитет по транспорту СПб');
+    expect(meta.sourceUrl, 'https://transport.orgp.spb.ru');
+    expect(meta.sourceLicense, 'Open Government Data License');
   });
 
   test('an old meta payload still has a city list', () {

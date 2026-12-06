@@ -5,10 +5,15 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
 from app.schemas.dto import VehicleSnapshot
-from app.services.cities import primary_city, snapshot_key, updates_channel
+from app.services.cities import city_spec, primary_city, snapshot_key, source_payload, updates_channel
 from app.services.live import empty_snapshot, load_snapshot, refresh_snapshot
 
 log = logging.getLogger(__name__)
+
+
+def _with_source(snapshot: VehicleSnapshot, city: str) -> VehicleSnapshot:
+    # Снимок в Redis может быть без подписи. На сокет она ставится здесь, по городу соединения.
+    return snapshot.model_copy(update=source_payload(city_spec(city)))
 
 router = APIRouter(tags=["realtime"])
 
@@ -31,13 +36,13 @@ async def vehicles_socket(websocket: WebSocket) -> None:
     try:
         await pubsub.subscribe(channel)
         initial = await load_snapshot(redis, key=snapshot_key(city))
-        await websocket.send_json(initial.model_dump(mode="json"))
+        await websocket.send_json(_with_source(initial, city).model_dump(mode="json"))
         while True:
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=5.0)
             now = datetime.now(timezone.utc)
             if not message:
                 await websocket.send_json(
-                    {"type": "heartbeat", "server_time": now.isoformat()}
+                    {"type": "heartbeat", "server_time": now.isoformat(), **source_payload(city_spec(city))}
                 )
                 continue
             if message.get("type") != "message":
@@ -52,7 +57,7 @@ async def vehicles_socket(websocket: WebSocket) -> None:
             except Exception:
                 log.exception("bad vehicle event")
                 continue
-            await websocket.send_json(snapshot.model_dump(mode="json"))
+            await websocket.send_json(_with_source(snapshot, city).model_dump(mode="json"))
     except WebSocketDisconnect:
         return
     except RedisError:

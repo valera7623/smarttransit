@@ -11,7 +11,7 @@ from app.api.vehicles import router as vehicles_router
 from app.api.deps import CityDep
 from app.core.freshness import policy_dict
 from app.schemas.dto import CityOut, FeedStatusOut, FreshnessPolicyOut, LegalDocumentOut, MapCenter, MetaOut, ScheduleStatusOut
-from app.services.cities import available_cities, city_spec, snapshot_key
+from app.services.cities import available_cities, city_spec, snapshot_key, source_payload
 from app.services.legal import legal_document
 from app.services.schedule_import import read_schedule_status, schedule_status_message
 from app.services.live import load_snapshot
@@ -50,6 +50,7 @@ async def meta(city: CityDep) -> MetaOut:
         center=MapCenter(lat=spec.lat, lon=spec.lon),
         attribution=spec.attribution,
         cities=[_city_out(item.id) for item in available_cities()],
+        **source_payload(spec),
     )
 
 

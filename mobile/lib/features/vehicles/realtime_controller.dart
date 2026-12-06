@@ -36,7 +36,10 @@ class RealtimeController extends ChangeNotifier {
   FreshnessPolicy policy = const FreshnessPolicy();
   double? originLat;
   double? originLon;
-  String attribution = '';
+  String attribution = FeedMeta.fallback.attribution;
+  String sourceName = FeedMeta.fallback.sourceName;
+  String sourceUrl = FeedMeta.fallback.sourceUrl;
+  String sourceLicense = FeedMeta.fallback.sourceLicense;
   List<CityInfo> cities = FeedMeta.fallback.cities;
   int cityEpoch = 0;
   FeedStatus? feed;
@@ -73,6 +76,9 @@ class RealtimeController extends ChangeNotifier {
     originLat = meta.lat;
     originLon = meta.lon;
     attribution = meta.attribution;
+    sourceName = meta.sourceName;
+    sourceUrl = meta.sourceUrl;
+    sourceLicense = meta.sourceLicense;
     cities = meta.cities;
     cityEpoch += 1;
   }
@@ -158,6 +164,14 @@ class RealtimeController extends ChangeNotifier {
     if (type == 'heartbeat') {
       final raw = payload['server_time'];
       if (raw is String) clock.sync(DateTime.parse(raw).toUtc());
+      _takeSource(
+        text: payload['data_attribution_text'] as String?,
+        name: payload['data_source_name'] as String?,
+        url: payload['data_source_url'] as String?,
+        license: payload['data_license'] as String?,
+        urlPresent: payload.containsKey('data_source_url'),
+      );
+      _emit();
       return;
     }
     if (type == 'snapshot') {
@@ -167,6 +181,13 @@ class RealtimeController extends ChangeNotifier {
 
   void _apply(VehicleSnapshot snapshot) {
     // Пустой degraded-ответ не должен стирать последнюю годную картину.
+    _takeSource(
+      text: snapshot.attributionText,
+      name: snapshot.sourceName,
+      url: snapshot.sourceUrl,
+      license: snapshot.sourceLicense,
+      urlPresent: snapshot.sourceUrl.isNotEmpty || snapshot.attributionText.isNotEmpty,
+    );
     if (snapshot.vehicles.isEmpty && vehicles.isNotEmpty && snapshot.degraded) {
       degraded = true;
       degradedMessage = snapshot.message ?? 'Лента координат недоступна';
@@ -272,6 +293,22 @@ class RealtimeController extends ChangeNotifier {
 
   void _emit() {
     if (!_closed) notifyListeners();
+  }
+
+  void _takeSource({
+    String? text,
+    String? name,
+    String? url,
+    String? license,
+    required bool urlPresent,
+  }) {
+    final nextText = text?.trim() ?? '';
+    if (nextText.isNotEmpty) attribution = nextText;
+    final nextName = name?.trim() ?? '';
+    if (nextName.isNotEmpty) sourceName = nextName;
+    if (urlPresent) sourceUrl = url?.trim() ?? '';
+    final nextLicense = license?.trim() ?? '';
+    if (nextLicense.isNotEmpty) sourceLicense = nextLicense;
   }
 
   void _publishLink() {

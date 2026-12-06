@@ -7,6 +7,7 @@ import '../../core/network/api_client.dart';
 import 'arrival_mode.dart';
 import '../../core/theme.dart';
 import '../../shared/empty_hint.dart';
+import '../../shared/source_credit.dart';
 import '../../shared/format.dart';
 import '../../shared/transport.dart';
 import '../favorites/favorites_controller.dart';
@@ -91,9 +92,12 @@ class _ArrivalsSheetState extends State<ArrivalsSheet> {
             color: context.transit.card,
             borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
           ),
-          child: ListView(
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
             controller: controller,
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
             children: [
               Center(
                 child: Container(
@@ -170,6 +174,16 @@ class _ArrivalsSheetState extends State<ArrivalsSheet> {
                   now: clock.now,
                   policy: policy,
                 ),
+            ],
+          ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SourceCredit(),
+                ),
+              ),
             ],
           ),
         );

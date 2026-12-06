@@ -75,6 +75,10 @@ class VehicleSnapshot {
     required this.message,
     required this.vehicles,
     this.feed,
+    this.attributionText = '',
+    this.sourceName = '',
+    this.sourceUrl = '',
+    this.sourceLicense = '',
   });
 
   final DateTime serverTime;
@@ -82,6 +86,10 @@ class VehicleSnapshot {
   final String? message;
   final List<Vehicle> vehicles;
   final Map<String, dynamic>? feed;
+  final String attributionText;
+  final String sourceName;
+  final String sourceUrl;
+  final String sourceLicense;
 
   factory VehicleSnapshot.fromJson(Map<String, dynamic> json) {
     final raw = json['vehicles'];
@@ -99,6 +107,10 @@ class VehicleSnapshot {
       message: json['message'] as String?,
       vehicles: vehicles,
       feed: json['feed'] is Map ? Map<String, dynamic>.from(json['feed'] as Map) : null,
+      attributionText: json['data_attribution_text'] as String? ?? '',
+      sourceName: json['data_source_name'] as String? ?? '',
+      sourceUrl: json['data_source_url'] as String? ?? '',
+      sourceLicense: json['data_license'] as String? ?? '',
     );
   }
 }

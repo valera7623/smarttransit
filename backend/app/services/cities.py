@@ -20,6 +20,19 @@ class CitySpec:
     lat: float
     lon: float
     attribution: str
+    source_name: str
+    source_url: str
+    source_license: str
+
+
+def source_payload(spec: CitySpec) -> dict[str, str]:
+    """Поля /meta и сокета. Клиент показывает attribution как есть."""
+    return {
+        "data_source_name": spec.source_name,
+        "data_source_url": spec.source_url,
+        "data_license": spec.source_license,
+        "data_attribution_text": spec.attribution,
+    }
 
 
 SPB = CitySpec(
@@ -28,7 +41,10 @@ SPB = CitySpec(
     kind="live",
     lat=59.9343,
     lon=30.3351,
-    attribution="Портал общественного транспорта Санкт-Петербурга",
+    attribution="Данные: Комитет по транспорту СПб",
+    source_name="Комитет по транспорту Санкт-Петербурга (СПб ГКУ «Организатор перевозок»)",
+    source_url="https://transport.orgp.spb.ru",
+    source_license="Open Government Data License",
 )
 MOSCOW = CitySpec(
     id="moscow",
@@ -36,7 +52,10 @@ MOSCOW = CitySpec(
     kind="demo",
     lat=55.758,
     lon=37.620,
-    attribution="Учебная сеть центра, машины едут по расписанию симулятора",
+    attribution="Данные: учебный симулятор, не портал СПб",
+    source_name="Учебный симулятор SmartTransit",
+    source_url="",
+    source_license="Демонстрационные данные, не GTFS Санкт-Петербурга",
 )
 
 
