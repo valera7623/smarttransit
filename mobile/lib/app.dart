@@ -136,7 +136,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         ),
         child: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (value) => setState(() => _index = value),
+        onDestinationSelected: (value) {
+          setState(() => _index = value);
+          // Подтверждение приходит по ссылке в браузере, телефон сам об этом не узнаёт.
+          if (value == 3) context.read<AuthController>().refresh();
+        },
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.map_outlined),
