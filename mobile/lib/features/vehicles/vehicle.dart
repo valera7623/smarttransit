@@ -14,6 +14,7 @@ class Vehicle {
     required this.dwelling,
     required this.observedAt,
     required this.telemetryGap,
+    this.ghost = false,
   });
 
   final String id;
@@ -30,6 +31,7 @@ class Vehicle {
   final bool dwelling;
   final DateTime observedAt;
   final bool telemetryGap;
+  final bool ghost;
 
   factory Vehicle.fromJson(Map<String, dynamic> json) {
     return Vehicle(
@@ -47,6 +49,7 @@ class Vehicle {
       dwelling: json['dwelling'] == true,
       observedAt: DateTime.parse(json['observed_at'] as String).toUtc(),
       telemetryGap: json['telemetry_gap'] == true,
+      ghost: json['ghost'] == true,
     );
   }
 
@@ -65,6 +68,7 @@ class Vehicle {
     'dwelling': dwelling,
     'observed_at': observedAt.toUtc().toIso8601String(),
     'telemetry_gap': telemetryGap,
+    'ghost': ghost,
   };
 }
 

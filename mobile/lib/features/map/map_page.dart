@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/clock.dart';
 import '../../core/config.dart';
@@ -12,6 +13,7 @@ import '../../core/location/location_service.dart';
 import '../../core/theme.dart';
 import '../../shared/connection_banner.dart';
 import '../../shared/source_credit.dart';
+import '../../shared/transport.dart';
 import '../arrivals/arrivals_sheet.dart';
 import '../routes/transit_route.dart';
 import '../stops/stop.dart';
@@ -20,6 +22,8 @@ import '../trip/schedule_notice.dart';
 import '../trip/trip_controller.dart';
 import '../vehicles/realtime_controller.dart';
 import '../vehicles/vehicle.dart';
+import 'map_filter.dart';
+import 'map_filter_bar.dart';
 import 'nearby_sheet.dart';
 import 'vehicle_card.dart';
 import 'vehicle_marker.dart';
@@ -34,10 +38,15 @@ class MapPage extends StatefulWidget {
 class _MapPageState extends State<MapPage> {
   final MapController _mapController = MapController();
   final LocationService _location = const LocationService();
+  final TextEditingController _query = TextEditingController();
   Timer? _debounce;
   String? _selectedId;
-  bool _followedFeed = false;
-  int _cityEpoch = -1;
+  Set<String> _types = {...defaultTransportTypes};
+  int? _routeId;
+  String? _routeType;
+  String? _routeLabel;
+  bool _missingRoute = false;
+  String _queryText = '';
 
   static const _demo = LatLng(AppConfig.demoLat, AppConfig.demoLon);
 
@@ -49,13 +58,94 @@ class _MapPageState extends State<MapPage> {
       stops.loadRoutes();
       stops.loadNearby(_demo);
     });
+    unawaited(_loadTypes());
+  }
+
+  Future<void> _loadTypes() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => _types = typesFromStored(prefs.getStringList(transportTypesKey)));
+  }
+
+  Future<void> _saveTypes() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(transportTypesKey, _types.toList());
   }
 
   @override
   void dispose() {
     _debounce?.cancel();
+    _query.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _toggleType(String type) {
+    final next = {..._types};
+    if (next.contains(type)) {
+      next.remove(type);
+    } else {
+      next.add(type);
+    }
+    final dropped = _routeId != null && !routeFitsTypes(_routeType, next);
+    setState(() {
+      _types = next;
+      if (dropped) {
+        _routeId = null;
+        _routeType = null;
+        _routeLabel = null;
+      }
+    });
+    unawaited(_saveTypes());
+    if (dropped && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Маршрут сброшен, он не относится к выбранным видам')),
+      );
+    }
+  }
+
+  void _pickRoute(TransitRoute route) {
+    setState(() {
+      _routeId = route.id;
+      _routeType = route.transportType;
+      _routeLabel = '${transportLabel(route.transportType)} ${route.shortName}';
+      _missingRoute = false;
+      _queryText = '';
+    });
+    _query.clear();
+  }
+
+  void _submitQuery(List<TransitRoute> routes) {
+    final query = _query.text;
+    if (foldRouteName(query).isEmpty) return;
+    final chosen = chosenRoute(routes, query, _types);
+    if (chosen != null) {
+      _pickRoute(chosen);
+      return;
+    }
+    setState(() => _missingRoute = routeQueryMisses(routes, query, _types));
+  }
+
+  void _clearRoute() {
+    setState(() {
+      _routeId = null;
+      _routeType = null;
+      _routeLabel = null;
+      _missingRoute = false;
+    });
+  }
+
+  void _resetFilters() {
+    setState(() {
+      _types = {...defaultTransportTypes};
+      _routeId = null;
+      _routeType = null;
+      _routeLabel = null;
+      _missingRoute = false;
+      _queryText = '';
+    });
+    _query.clear();
+    unawaited(_saveTypes());
   }
 
   void _onMoved(MapCamera camera, bool hasGesture) {
@@ -94,19 +184,10 @@ class _MapPageState extends State<MapPage> {
     await context.read<StopsController>().loadNearby(point);
   }
 
-  void _followFeed(RealtimeController realtime) {
-    final lat = realtime.originLat;
-    final lon = realtime.originLon;
-    if (lat == null || lon == null) return;
-    if (_followedFeed && _cityEpoch == realtime.cityEpoch) return;
-    _followedFeed = true;
-    _cityEpoch = realtime.cityEpoch;
+  void _moveToFeed(double lat, double lon) {
     final point = LatLng(lat, lon);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _mapController.move(point, 13);
-      context.read<StopsController>().loadNearby(point);
-    });
+    _mapController.move(point, 13);
+    context.read<StopsController>().loadNearby(point);
   }
 
   void _demoCity() {
@@ -114,38 +195,10 @@ class _MapPageState extends State<MapPage> {
     context.read<StopsController>().loadNearby(_demo);
   }
 
-  void _openStop(RouteStop brief, List<Stop> nearby) {
-    Stop? known;
-    for (final stop in nearby) {
-      if (stop.id == brief.id) known = stop;
-    }
-    final stop = known ??
-        Stop(
-          id: brief.id,
-          name: brief.name,
-          code: '',
-          lat: brief.lat,
-          lon: brief.lon,
-          distanceM: null,
-          arrivals: const [],
-          fetchedAt: DateTime.now().toUtc(),
-        );
-    showArrivals(context, stop);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final realtime = context.watch<RealtimeController>();
-    final clock = context.watch<AppClock>();
     final stops = context.watch<StopsController>();
-    final trip = context.watch<TripController>();
-    final vehicles = realtime.vehicles;
-    _followFeed(realtime);
-    Vehicle? selected;
-    for (final vehicle in vehicles) {
-      if (vehicle.id == _selectedId) selected = vehicle;
-    }
-
+    final suggestions = suggestRoutes(stops.routes, _queryText, _types);
     return Stack(
       children: [
         FlutterMap(
@@ -165,80 +218,92 @@ class _MapPageState extends State<MapPage> {
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.smarttransit.smart_transit',
             ),
-            PolylineLayer(
-              polylines: [
-                for (final route in stops.routes)
-                  Polyline(
-                    points: [
-                      if (route.shape.length >= 2)
-                        for (final point in route.shape) LatLng(point.lat, point.lon)
-                      else
-                        for (final stop in route.stops) LatLng(stop.lat, stop.lon),
-                    ],
-                    color: parseHex(route.color).withValues(alpha: 0.75),
-                    strokeWidth: 4,
-                  ),
-              ],
+            _RouteLine(routeFilter: _routeId, selectedVehicleId: _selectedId),
+            const _TripLines(),
+            const _StopMarkers(),
+            _VehicleMarkers(
+              types: _types,
+              routeFilter: _routeId,
+              selectedId: _selectedId,
+              onSelect: (id) => setState(() => _selectedId = id),
             ),
-            if (trip.active != null)
-              PolylineLayer(
-                polylines: [
-                  for (final leg in trip.active!.legs)
-                    if (leg.mode == 'walk' && leg.path.length >= 2)
-                      Polyline(
-                        points: [for (final point in leg.path) LatLng(point.lat, point.lon)],
-                        color: const Color(0xFF152033),
-                        strokeWidth: 5,
-                      ),
-                ],
-              ),
-            MarkerLayer(markers: _stopMarkers(stops)),
-            MarkerLayer(markers: _vehicleMarkers(vehicles, realtime.policy, clock.now)),
           ],
+        ),
+        Positioned(
+          left: 0,
+          top: 0,
+          width: 0,
+          height: 0,
+          child: _FeedFollower(onOrigin: _moveToFeed),
         ),
         Positioned(
           left: 12,
           right: 12,
           top: 12,
-          child: const ConnectionBanner(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const ConnectionBanner(),
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.only(right: 56),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: SingleChildScrollView(
+                    child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    MapFilterBar(
+                      types: _types,
+                      queryController: _query,
+                      suggestions: suggestions,
+                      routeLabel: _routeLabel,
+                      missingRoute: _missingRoute,
+                      onQuery: (value) => setState(() {
+                        _queryText = value;
+                        _missingRoute = false;
+                      }),
+                      onSubmit: () => _submitQuery(stops.routes),
+                      onPick: _pickRoute,
+                      onToggle: _toggleType,
+                      onClearRoute: _clearRoute,
+                      onReset: _resetFilters,
+                    ),
+                    _FilterCount(types: _types, routeFilter: _routeId),
+                    _ShapeNote(routeFilter: _routeId, selectedVehicleId: _selectedId),
+                    _FilterEmpty(
+                      types: _types,
+                      routeFilter: _routeId,
+                      onReset: _resetFilters,
+                    ),
+                  ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
         Positioned(
           right: 12,
           top: 120,
-          child: Column(
-            children: [
-              _MapButton(
-                icon: Icons.refresh,
-                tooltip: 'Обновить данные',
-                busy: realtime.refreshing,
-                onPressed: realtime.refreshing ? null : _refreshFeed,
-              ),
-              const SizedBox(height: 8),
-              _MapButton(icon: Icons.my_location, tooltip: 'Моё местоположение', onPressed: _locate),
-              const SizedBox(height: 8),
-              _MapButton(icon: Icons.explore_outlined, tooltip: 'Центр города', onPressed: _demoCity),
-            ],
+          child: _MapTools(
+            onRefresh: _refreshFeed,
+            onLocate: _locate,
+            onDemo: _demoCity,
           ),
         ),
-        if (vehicles.isEmpty && realtime.link != LinkStatus.reconnecting)
-          const Positioned(
-            left: 12,
-            right: 76,
-            top: 168,
-            child: _QuietMap(),
+        Positioned(
+          left: 12,
+          right: 68,
+          bottom: 200,
+          child: _SelectedCard(
+            selectedId: _selectedId,
+            types: _types,
+            routeFilter: _routeId,
+            onClose: () => setState(() => _selectedId = null),
           ),
-        if (selected != null)
-          Positioned(
-            left: 12,
-            right: 68,
-            top: 120,
-            child: VehicleCard(
-              vehicle: selected,
-              freshness: realtime.policy.classify(ageSeconds(selected.observedAt, clock.now)),
-              age: ageSeconds(selected.observedAt, clock.now),
-              onClose: () => setState(() => _selectedId = null),
-            ),
-          ),
+        ),
         DraggableScrollableSheet(
           initialChildSize: 0.28,
           minChildSize: 0.16,
@@ -256,51 +321,456 @@ class _MapPageState extends State<MapPage> {
     );
   }
 
-  List<Marker> _stopMarkers(StopsController stops) {
+}
+
+class _RouteLine extends StatefulWidget {
+  const _RouteLine({required this.routeFilter, required this.selectedVehicleId});
+
+  final int? routeFilter;
+  final String? selectedVehicleId;
+
+  @override
+  State<_RouteLine> createState() => _RouteLineState();
+}
+
+class _RouteLineState extends State<_RouteLine> {
+  Timer? _timer;
+  int? _wanted;
+  int? _shown;
+  final Map<String, List<LatLng>> _cache = {};
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  int? _target(RealtimeController realtime) {
+    if (widget.routeFilter != null) return widget.routeFilter;
+    final selected = widget.selectedVehicleId;
+    if (selected == null) return null;
+    for (final vehicle in realtime.vehicles) {
+      if (vehicle.id == selected) return vehicle.routeId;
+    }
+    return null;
+  }
+
+  void _aim(int? next) {
+    if (next == _wanted) return;
+    _wanted = next;
+    _timer?.cancel();
+    if (next == null) {
+      if (_shown != null) setState(() => _shown = null);
+      return;
+    }
+    _timer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || _wanted != next) return;
+      setState(() => _shown = next);
+    });
+  }
+
+  List<LatLng> _points(TransitRoute route) {
+    final key = '${route.id}:${route.shape.length}';
+    final cached = _cache[key];
+    if (cached != null) return cached;
+    final simple = simplifyPath([
+      for (final point in route.shape) [point.lat, point.lon],
+    ]);
+    final line = [for (final point in simple) LatLng(point[0], point[1])];
+    _cache[key] = line;
+    return line;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final realtime = context.watch<RealtimeController>();
+    final stops = context.watch<StopsController>();
+    final next = _target(realtime);
+    if (next != _wanted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _aim(next);
+      });
+    }
+    TransitRoute? route;
+    if (_shown != null) {
+      for (final item in stops.routes) {
+        if (item.id == _shown) {
+          route = item;
+          break;
+        }
+      }
+    }
+    final points = route == null ? const <LatLng>[] : _points(route);
+    if (points.length < 2) return PolylineLayer(polylines: <Polyline>[]);
+    return PolylineLayer(
+      polylines: [
+        Polyline(
+          points: points,
+          color: parseHex(route!.color).withValues(alpha: 0.9),
+          strokeWidth: 5,
+        ),
+      ],
+    );
+  }
+}
+
+class _TripLines extends StatelessWidget {
+  const _TripLines();
+
+  @override
+  Widget build(BuildContext context) {
+    final active = context.watch<TripController>().active;
+    if (active == null) return PolylineLayer(polylines: <Polyline>[]);
+    return PolylineLayer(
+      polylines: [
+        for (final leg in active.legs)
+          if (leg.mode == 'walk' && leg.path.length >= 2)
+            Polyline(
+              points: [for (final point in leg.path) LatLng(point.lat, point.lon)],
+              color: const Color(0xFF152033),
+              strokeWidth: 5,
+            ),
+      ],
+    );
+  }
+}
+
+class _StopMarkers extends StatelessWidget {
+  const _StopMarkers();
+
+  @override
+  Widget build(BuildContext context) {
+    final stops = context.watch<StopsController>();
     final unique = <int, RouteStop>{};
     for (final route in stops.routes) {
       for (final stop in route.stops) {
         unique[stop.id] = stop;
       }
     }
-    return [
-      for (final stop in unique.values)
-        Marker(
-          point: LatLng(stop.lat, stop.lon),
-          width: 22,
-          height: 22,
-          child: GestureDetector(
-            onTap: () => _openStop(stop, stops.nearby),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFF152033), width: 2),
+    return MarkerLayer(
+      markers: [
+        for (final stop in unique.values)
+          Marker(
+            point: LatLng(stop.lat, stop.lon),
+            width: 22,
+            height: 22,
+            child: GestureDetector(
+              onTap: () => _openStop(context, stop, stops.nearby),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFF152033), width: 2),
+                ),
               ),
             ),
           ),
-        ),
-    ];
+      ],
+    );
   }
+}
 
-  List<Marker> _vehicleMarkers(List<Vehicle> vehicles, FreshnessPolicy policy, DateTime now) {
-    return [
-      for (final vehicle in vehicles)
-        Marker(
-          point: LatLng(vehicle.lat, vehicle.lon),
-          width: 84,
-          height: 72,
-          child: GestureDetector(
-            onTap: () => setState(() => _selectedId = vehicle.id),
-            child: VehicleMarker(
-              vehicle: vehicle,
-              freshness: policy.classify(ageSeconds(vehicle.observedAt, now)),
-              age: ageSeconds(vehicle.observedAt, now),
-              selected: vehicle.id == _selectedId,
+void _openStop(BuildContext context, RouteStop brief, List<Stop> nearby) {
+  Stop? known;
+  for (final stop in nearby) {
+    if (stop.id == brief.id) known = stop;
+  }
+  final stop = known ??
+      Stop(
+        id: brief.id,
+        name: brief.name,
+        code: '',
+        lat: brief.lat,
+        lon: brief.lon,
+        distanceM: null,
+        arrivals: const [],
+        fetchedAt: DateTime.now().toUtc(),
+      );
+  showArrivals(context, stop);
+}
+
+class _VehicleMarkers extends StatelessWidget {
+  const _VehicleMarkers({
+    required this.types,
+    required this.routeFilter,
+    required this.selectedId,
+    required this.onSelect,
+  });
+
+  final Set<String> types;
+  final int? routeFilter;
+  final String? selectedId;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final realtime = context.watch<RealtimeController>();
+    final now = context.watch<AppClock>().now;
+    return MarkerLayer(
+      markers: [
+        for (final vehicle in realtime.vehicles)
+          if (markerVisible(
+            transportType: vehicle.transportType,
+            routeId: vehicle.routeId,
+            ghost: vehicle.ghost,
+            types: types,
+            routeFilter: routeFilter,
+          ))
+            Marker(
+              point: LatLng(vehicle.lat, vehicle.lon),
+              width: 84,
+              height: 72,
+              child: GestureDetector(
+                onTap: () => onSelect(vehicle.id),
+                child: VehicleMarker(
+                  vehicle: vehicle,
+                  freshness: realtime.policy.classify(ageSeconds(vehicle.observedAt, now)),
+                  age: ageSeconds(vehicle.observedAt, now),
+                  selected: vehicle.id == selectedId,
+                ),
+              ),
             ),
+      ],
+    );
+  }
+}
+
+class _FilterCount extends StatelessWidget {
+  const _FilterCount({required this.types, required this.routeFilter});
+
+  final Set<String> types;
+  final int? routeFilter;
+
+  @override
+  Widget build(BuildContext context) {
+    final narrowed = types.length != defaultTransportTypes.length || routeFilter != null;
+    if (!narrowed) return const SizedBox.shrink();
+    final realtime = context.watch<RealtimeController>();
+    var shown = 0;
+    for (final vehicle in realtime.vehicles) {
+      if (markerVisible(
+        transportType: vehicle.transportType,
+        routeId: vehicle.routeId,
+        ghost: vehicle.ghost,
+        types: types,
+        routeFilter: routeFilter,
+      )) {
+        shown++;
+      }
+    }
+    final palette = context.transit;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: palette.card.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text('Показано $shown из ${realtime.vehicles.length}'),
+        ),
+      ),
+    );
+  }
+}
+
+class _ShapeNote extends StatelessWidget {
+  const _ShapeNote({required this.routeFilter, required this.selectedVehicleId});
+
+  final int? routeFilter;
+  final String? selectedVehicleId;
+
+  @override
+  Widget build(BuildContext context) {
+    final stops = context.watch<StopsController>();
+    if (stops.routes.isEmpty) return const SizedBox.shrink();
+    final realtime = context.watch<RealtimeController>();
+    int? routeId = routeFilter;
+    if (routeId == null && selectedVehicleId != null) {
+      for (final vehicle in realtime.vehicles) {
+        if (vehicle.id == selectedVehicleId) routeId = vehicle.routeId;
+      }
+    }
+    if (routeId == null) return const SizedBox.shrink();
+    TransitRoute? route;
+    for (final item in stops.routes) {
+      if (item.id == routeId) route = item;
+    }
+    if (route != null && route.shape.length >= 2) return const SizedBox.shrink();
+    final palette = context.transit;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: palette.card.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(10),
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text('Линия маршрута недоступна'),
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterEmpty extends StatelessWidget {
+  const _FilterEmpty({required this.types, required this.routeFilter, required this.onReset});
+
+  final Set<String> types;
+  final int? routeFilter;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final realtime = context.watch<RealtimeController>();
+    var shown = 0;
+    for (final vehicle in realtime.vehicles) {
+      if (markerVisible(
+        transportType: vehicle.transportType,
+        routeId: vehicle.routeId,
+        ghost: vehicle.ghost,
+        types: types,
+        routeFilter: routeFilter,
+      )) {
+        shown++;
+      }
+    }
+    if (shown > 0) return const SizedBox.shrink();
+    final starting = realtime.link == LinkStatus.reconnecting && realtime.vehicles.isEmpty;
+    if (starting) return const SizedBox.shrink();
+    final narrowed = types.length != defaultTransportTypes.length || routeFilter != null;
+    if (routeFilter != null) {
+      return _EmptyNote(text: 'Машины на маршруте сейчас не в сети', onReset: onReset);
+    }
+    if (narrowed) {
+      return _EmptyNote(text: 'Нет машин выбранного вида', onReset: onReset);
+    }
+    if (realtime.vehicles.isEmpty) return const _QuietMap();
+    return const SizedBox.shrink();
+  }
+}
+
+class _EmptyNote extends StatelessWidget {
+  const _EmptyNote({required this.text, required this.onReset});
+
+  final String text;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.transit;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: palette.card.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(text, style: TextStyle(color: palette.ink, fontWeight: FontWeight.w600)),
+              TextButton(onPressed: onReset, child: const Text('Сбросить фильтр')),
+            ],
           ),
         ),
-    ];
+      ),
+    );
+  }
+}
+
+class _FeedFollower extends StatefulWidget {
+  const _FeedFollower({required this.onOrigin});
+
+  final void Function(double lat, double lon) onOrigin;
+
+  @override
+  State<_FeedFollower> createState() => _FeedFollowerState();
+}
+
+class _FeedFollowerState extends State<_FeedFollower> {
+  int _seen = -1;
+
+  @override
+  Widget build(BuildContext context) {
+    final realtime = context.watch<RealtimeController>();
+    final lat = realtime.originLat;
+    final lon = realtime.originLon;
+    final epoch = realtime.cityEpoch;
+    if (lat != null && lon != null && _seen != epoch) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _seen == epoch) return;
+        _seen = epoch;
+        widget.onOrigin(lat, lon);
+      });
+    }
+    return const SizedBox.shrink();
+  }
+}
+
+class _MapTools extends StatelessWidget {
+  const _MapTools({required this.onRefresh, required this.onLocate, required this.onDemo});
+
+  final Future<void> Function() onRefresh;
+  final VoidCallback onLocate;
+  final VoidCallback onDemo;
+
+  @override
+  Widget build(BuildContext context) {
+    final realtime = context.watch<RealtimeController>();
+    return Column(
+      children: [
+        _MapButton(
+          icon: Icons.refresh,
+          tooltip: 'Обновить данные',
+          busy: realtime.refreshing,
+          onPressed: realtime.refreshing ? null : () => onRefresh(),
+        ),
+        const SizedBox(height: 8),
+        _MapButton(icon: Icons.my_location, tooltip: 'Моё местоположение', onPressed: onLocate),
+        const SizedBox(height: 8),
+        _MapButton(icon: Icons.explore_outlined, tooltip: 'Центр города', onPressed: onDemo),
+      ],
+    );
+  }
+}
+
+class _SelectedCard extends StatelessWidget {
+  const _SelectedCard({
+    required this.selectedId,
+    required this.types,
+    required this.routeFilter,
+    required this.onClose,
+  });
+
+  final String? selectedId;
+  final Set<String> types;
+  final int? routeFilter;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    if (selectedId == null) return const SizedBox.shrink();
+    final realtime = context.watch<RealtimeController>();
+    final now = context.watch<AppClock>().now;
+    Vehicle? selected;
+    for (final vehicle in realtime.vehicles) {
+      if (vehicle.id == selectedId) selected = vehicle;
+    }
+    if (selected == null) return const SizedBox.shrink();
+    if (!markerVisible(
+      transportType: selected.transportType,
+      routeId: selected.routeId,
+      ghost: selected.ghost,
+      types: types,
+      routeFilter: routeFilter,
+    )) {
+      return const SizedBox.shrink();
+    }
+    return VehicleCard(
+      vehicle: selected,
+      freshness: realtime.policy.classify(ageSeconds(selected.observedAt, now)),
+      age: ageSeconds(selected.observedAt, now),
+      onClose: onClose,
+    );
   }
 }
 

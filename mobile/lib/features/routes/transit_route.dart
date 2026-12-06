@@ -98,5 +98,6 @@ class TransitRoute {
     'transport_type': transportType,
     'color': color,
     'stops': stops.map((stop) => stop.toJson()).toList(),
+    'shape': shape.map((point) => point.toJson()).toList(),
   };
 }
