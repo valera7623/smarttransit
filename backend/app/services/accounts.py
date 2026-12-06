@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.services.legal import consent_problem
 
 _TOKEN_TTL = 60 * 60 * 24 * 30
 _EMAIL_TTL = timedelta(hours=24)
@@ -35,6 +36,8 @@ class Account:
     email_verified: bool
     created_at: datetime | None
     token_version: int
+    consent_version: str | None = None
+    consent_at: datetime | None = None
 
 
 def hash_password(password: str, *, iterations: int = PBKDF2_ITERATIONS) -> str:
@@ -143,6 +146,23 @@ def incoming_wins(incoming: datetime, stored: datetime | None) -> bool:
 async def ensure_account_tables() -> None:
     async with SessionLocal() as session:
         await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ"))
+        await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_version TEXT"))
+        await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_at TIMESTAMPTZ"))
+        await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_withdrawn_at TIMESTAMPTZ"))
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS consent_events (
+                    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                    document TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    withdrawn_at TIMESTAMPTZ
+                )
+                """
+            )
+        )
         await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0"))
         await session.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now()"))
         await session.execute(text("ALTER TABLE favorites ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()"))
@@ -195,6 +215,17 @@ async def ensure_account_tables() -> None:
         await session.commit()
 
 
+def _field(row, key: str):
+    try:
+        return row[key]
+    except KeyError:
+        return None
+
+
+def _withdrawn(row) -> bool:
+    return _field(row, "consent_withdrawn_at") is not None
+
+
 def _account(row) -> Account:
     created = row["created_at"]
     return Account(
@@ -204,10 +235,15 @@ def _account(row) -> Account:
         row["email_verified_at"] is not None,
         created,
         int(row["token_version"] or 0),
+        _field(row, "consent_version"),
+        _field(row, "consent_at"),
     )
 
 
-async def register_account(email: str, name: str, password: str) -> Account:
+async def register_account(email: str, name: str, password: str, *, consent_version: str) -> Account:
+    problem = consent_problem(True, consent_version)
+    if problem:
+        raise ValueError(problem)
     cleaned = clean_email(email)
     title = name.strip()
     if not title:
@@ -221,14 +257,29 @@ async def register_account(email: str, name: str, password: str) -> Account:
             await session.execute(
                 text(
                     """
-                    INSERT INTO users (email, name, password_hash)
-                    VALUES (:email, :name, :password_hash)
-                    RETURNING id, email, name, email_verified_at, created_at, token_version
+                    INSERT INTO users (email, name, password_hash, consent_version, consent_at)
+                    VALUES (:email, :name, :password_hash, :consent_version, now())
+                    RETURNING id, email, name, email_verified_at, created_at, token_version,
+                              consent_version, consent_at
                     """
                 ),
-                {"email": cleaned, "name": title, "password_hash": password_hash},
+                {
+                    "email": cleaned,
+                    "name": title,
+                    "password_hash": password_hash,
+                    "consent_version": consent_version,
+                },
             )
         ).mappings().one()
+        await session.execute(
+            text(
+                """
+                INSERT INTO consent_events (user_id, document, version)
+                VALUES (:user_id, 'pd-consent', :version)
+                """
+            ),
+            {"user_id": row["id"], "version": consent_version},
+        )
         await session.commit()
     return _account(row)
 
@@ -243,14 +294,15 @@ async def login_account(email: str, password: str) -> Account | None:
             await session.execute(
                 text(
                     """
-                    SELECT id, email, name, password_hash, email_verified_at, created_at, token_version
+                    SELECT id, email, name, password_hash, email_verified_at, created_at, token_version,
+                           consent_withdrawn_at
                     FROM users WHERE email = :email
                     """
                 ),
                 {"email": cleaned},
             )
         ).mappings().first()
-    if row is None or not await _verify_password(password, row["password_hash"]):
+    if row is None or _withdrawn(row) or not await _verify_password(password, row["password_hash"]):
         return None
     if password_needs_rehash(row["password_hash"]):
         upgraded = await _hash_password(password)
@@ -269,7 +321,8 @@ async def account_by_id(user_id: int) -> Account | None:
             await session.execute(
                 text(
                     """
-                    SELECT id, email, name, email_verified_at, created_at, token_version
+                    SELECT id, email, name, email_verified_at, created_at, token_version,
+                           consent_version, consent_at, consent_withdrawn_at
                     FROM users WHERE id = :id
                     """
                 ),
@@ -389,6 +442,80 @@ async def change_password(user_id: int, current: str, new: str) -> Account | Non
         )
         await session.commit()
     return await account_by_id(user_id)
+
+
+async def record_consent(user_id: int, version: str) -> Account | None:
+    """Согласие для аккаунта, который создан до появления отдельного документа."""
+    problem = consent_problem(True, version)
+    if problem:
+        raise ValueError(problem)
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                text(
+                    """
+                    UPDATE users
+                    SET consent_version = :version, consent_at = now(), consent_withdrawn_at = NULL
+                    WHERE id = :id AND consent_withdrawn_at IS NULL
+                    RETURNING id
+                    """
+                ),
+                {"id": user_id, "version": version},
+            )
+        ).first()
+        if row is None:
+            return None
+        await session.execute(
+            text(
+                """
+                INSERT INTO consent_events (user_id, document, version)
+                VALUES (:user_id, 'pd-consent', :version)
+                """
+            ),
+            {"user_id": user_id, "version": version},
+        )
+        await session.commit()
+    return await account_by_id(user_id)
+
+
+async def withdraw_consent(user_id: int) -> bool:
+    """Обезличивает аккаунт и удаляет избранное. Запись о согласии остаётся без почты."""
+    owner = f"user:{user_id}"
+    async with SessionLocal() as session:
+        exists = await session.scalar(text("SELECT id FROM users WHERE id = :id"), {"id": user_id})
+        if exists is None:
+            return False
+        await session.execute(
+            text(
+                """
+                UPDATE users
+                SET email = :email,
+                    name = '',
+                    password_hash = 'withdrawn',
+                    email_verified_at = NULL,
+                    consent_withdrawn_at = now(),
+                    token_version = token_version + 1
+                WHERE id = :id
+                """
+            ),
+            {"id": user_id, "email": f"deleted-{user_id}@removed.invalid"},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE consent_events
+                SET withdrawn_at = now()
+                WHERE user_id = :id AND withdrawn_at IS NULL
+                """
+            ),
+            {"id": user_id},
+        )
+        await session.execute(text("DELETE FROM email_tokens WHERE user_id = :id"), {"id": user_id})
+        await session.execute(text("DELETE FROM favorites WHERE device_id = :owner OR user_id = :id"), {"owner": owner, "id": user_id})
+        await session.execute(text("DELETE FROM favorite_routes WHERE device_id = :owner OR user_id = :id"), {"owner": owner, "id": user_id})
+        await session.execute(text("DELETE FROM favorite_trips WHERE device_id = :owner OR user_id = :id"), {"owner": owner, "id": user_id})
+        await session.commit()
+    return True
 
 
 async def bump_token_version(user_id: int) -> None:

@@ -7,6 +7,7 @@ class AuthSession {
     this.emailVerified = false,
     this.createdAt,
     this.emailSent = false,
+    this.consentVersion,
   });
 
   final String token;
@@ -16,6 +17,7 @@ class AuthSession {
   final bool emailVerified;
   final DateTime? createdAt;
   final bool emailSent;
+  final String? consentVersion;
 
   factory AuthSession.fromJson(Map<String, dynamic> json) {
     final created = json['created_at'];
@@ -27,6 +29,7 @@ class AuthSession {
       emailVerified: json['email_verified'] == true,
       createdAt: created is String ? DateTime.tryParse(created)?.toUtc() : null,
       emailSent: json['email_sent'] == true,
+      consentVersion: json['consent_version'] as String?,
     );
   }
 
@@ -35,6 +38,7 @@ class AuthSession {
     bool? emailVerified,
     DateTime? createdAt,
     bool? emailSent,
+    String? consentVersion,
   }) {
     return AuthSession(
       token: token ?? this.token,
@@ -44,6 +48,7 @@ class AuthSession {
       emailVerified: emailVerified ?? this.emailVerified,
       createdAt: createdAt ?? this.createdAt,
       emailSent: emailSent ?? this.emailSent,
+      consentVersion: consentVersion ?? this.consentVersion,
     );
   }
 }

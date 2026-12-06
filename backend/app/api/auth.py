@@ -15,9 +15,12 @@ from app.services.accounts import (
     login_account,
     make_token,
     password_change_problem,
+    record_consent,
     register_account,
     user_id_from_token,
+    withdraw_consent,
 )
+from app.services.legal import consent_problem
 from app.services.mail import confirmation_link, send_confirmation
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -27,6 +30,13 @@ class RegisterBody(BaseModel):
     email: str = Field(min_length=5, max_length=120)
     name: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=8, max_length=80)
+    consent: bool = False
+    consent_version: str = ""
+
+
+class ConsentBody(BaseModel):
+    consent: bool = False
+    consent_version: str = ""
 
 
 class LoginBody(BaseModel):
@@ -52,6 +62,8 @@ def _auth(account, *, email_sent: bool = False) -> AuthResponse:
         email_verified=account.email_verified,
         created_at=account.created_at,
         email_sent=email_sent,
+        consent_version=account.consent_version,
+        consent_at=account.consent_at,
     )
 
 
@@ -62,6 +74,8 @@ def _account_out(account) -> AccountOut:
         name=account.name,
         email_verified=account.email_verified,
         created_at=account.created_at,
+        consent_version=account.consent_version,
+        consent_at=account.consent_at,
     )
 
 
@@ -74,12 +88,20 @@ async def _send_link(account) -> bool:
 
 @router.post("/register", response_model=AuthResponse)
 async def register(body: RegisterBody) -> AuthResponse:
+    problem = consent_problem(body.consent, body.consent_version)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
     try:
         clean_email(body.email)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        account = await register_account(body.email, body.name, body.password)
+        account = await register_account(
+            body.email,
+            body.name,
+            body.password,
+            consent_version=body.consent_version,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     sent = await _send_link(account)
@@ -139,6 +161,33 @@ async def resend(authorization: Annotated[str | None, Header()] = None) -> AuthR
             detail="Почтовый сервер не ответил. Ссылка подтверждения записана в лог API",
         )
     return _auth(account, email_sent=True)
+
+
+@router.post("/consent", response_model=AccountOut)
+async def accept_consent(body: ConsentBody, authorization: Annotated[str | None, Header()] = None) -> AccountOut:
+    problem = consent_problem(body.consent, body.consent_version)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    user_id = await _user_from_header(authorization)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Сессия закончилась. Войдите снова")
+    try:
+        account = await record_consent(user_id, body.consent_version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if account is None:
+        raise HTTPException(status_code=409, detail="Согласие уже отозвано, аккаунт удалён")
+    return _account_out(account)
+
+
+@router.post("/consent/withdraw", status_code=204)
+async def withdraw(authorization: Annotated[str | None, Header()] = None) -> None:
+    user_id = await _user_from_header(authorization)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Сессия закончилась. Войдите снова")
+    removed = await withdraw_consent(user_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Аккаунт не найден")
 
 
 @router.post("/password", response_model=AuthResponse)

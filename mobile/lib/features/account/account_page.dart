@@ -12,6 +12,7 @@ import '../../shared/format.dart';
 import '../arrivals/arrival_mode.dart';
 import '../favorites/favorites_controller.dart';
 import 'auth_controller.dart';
+import 'legal_page.dart';
 
 class AccountPage extends StatefulWidget {
   const AccountPage({super.key});
@@ -26,6 +27,25 @@ class _AccountPageState extends State<AccountPage> {
   final _password = TextEditingController();
   final _currentPassword = TextEditingController();
   final _nextPassword = TextEditingController();
+  String? _consentVersion;
+  bool _acceptConsent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadConsentVersion());
+  }
+
+  Future<void> _loadConsentVersion() async {
+    try {
+      final document = await context.read<ApiClient>().legalDocument('consent');
+      if (mounted) setState(() => _consentVersion = document.version);
+    } catch (_) {}
+  }
+
+  void _openLegal(String kind) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => LegalDocumentPage(kind: kind)));
+  }
 
   @override
   void dispose() {
@@ -128,6 +148,59 @@ class _AccountPageState extends State<AccountPage> {
               },
               child: const Text('Сменить пароль'),
             ),
+            if ((session.consentVersion ?? '').isEmpty && _consentVersion != null) ...[
+              const SizedBox(height: 16),
+              CheckboxListTile(
+                value: _acceptConsent,
+                onChanged: (value) => setState(() => _acceptConsent = value ?? false),
+                controlAffinity: ListTileControlAffinity.leading,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Я даю согласие на обработку персональных данных'),
+                subtitle: const Text('Отдельный документ, не политика конфиденциальности.'),
+              ),
+              FilledButton(
+                onPressed: !_acceptConsent
+                    ? null
+                    : () async {
+                        final message = await auth.acceptConsent(_consentVersion!);
+                        if (message != null && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+                        }
+                      },
+                child: const Text('Согласен'),
+              ),
+            ],
+            const SizedBox(height: 8),
+            TextButton(onPressed: () => _openLegal('privacy'), child: const Text('Политика конфиденциальности')),
+            TextButton(
+              onPressed: () => _openLegal('consent'),
+              child: const Text('Согласие на обработку персональных данных'),
+            ),
+            TextButton(
+              onPressed: () async {
+                final yes = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Отозвать согласие'),
+                    content: const Text(
+                      'Почта, имя и пароль будут стёрты, избранное аккаунта удалено, сессия закроется. Это нельзя отменить.',
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Оставить')),
+                      FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Удалить данные')),
+                    ],
+                  ),
+                );
+                if (yes != true || !context.mounted) return;
+                final message = await auth.withdrawConsent();
+                if (!context.mounted) return;
+                await context.read<FavoritesController>().load();
+                if (message != null && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+                }
+              },
+              child: const Text('Отозвать согласие и удалить данные'),
+            ),
           ] else ...[
             const Text('Войдите, чтобы избранное не пропало при смене телефона.'),
             const SizedBox(height: 12),
@@ -150,6 +223,20 @@ class _AccountPageState extends State<AccountPage> {
                 child: Text(auth.error!, style: const TextStyle(color: Color(0xFF8D6A2F))),
               ),
             const SizedBox(height: 12),
+            TextButton(onPressed: () => _openLegal('privacy'), child: const Text('Политика конфиденциальности')),
+            TextButton(
+              onPressed: () => _openLegal('consent'),
+              child: const Text('Согласие на обработку персональных данных'),
+            ),
+            CheckboxListTile(
+              value: _acceptConsent,
+              onChanged: (value) => setState(() => _acceptConsent = value ?? false),
+              controlAffinity: ListTileControlAffinity.leading,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Я даю согласие на обработку персональных данных'),
+              subtitle: const Text('Галочка относится только к согласию, не к другим документам.'),
+            ),
+            const SizedBox(height: 12),
             FilledButton(
               onPressed: auth.busy
                   ? null
@@ -161,10 +248,15 @@ class _AccountPageState extends State<AccountPage> {
             ),
             const SizedBox(height: 8),
             OutlinedButton(
-              onPressed: auth.busy
+              onPressed: auth.busy || !_acceptConsent || _consentVersion == null
                   ? null
                   : () async {
-                      final ok = await auth.register(_email.text.trim(), _name.text.trim(), _password.text);
+                      final ok = await auth.register(
+                        _email.text.trim(),
+                        _name.text.trim(),
+                        _password.text,
+                        consentVersion: _consentVersion!,
+                      );
                       if (ok && context.mounted) {
                         await context.read<FavoritesController>().load();
                         final sent = auth.session?.emailSent == true;
@@ -181,7 +273,7 @@ class _AccountPageState extends State<AccountPage> {
                         }
                       }
                     },
-              child: const Text('Создать аккаунт'),
+              child: const Text('Согласен и продолжить'),
             ),
           ],
           const SizedBox(height: 28),

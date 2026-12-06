@@ -209,6 +209,8 @@ class AuthResponse(BaseModel):
     email_verified: bool = False
     created_at: datetime | None = None
     email_sent: bool = False
+    consent_version: str | None = None
+    consent_at: datetime | None = None
 
 
 class AccountOut(BaseModel):
@@ -217,6 +219,15 @@ class AccountOut(BaseModel):
     name: str
     email_verified: bool = False
     created_at: datetime | None = None
+    consent_version: str | None = None
+    consent_at: datetime | None = None
+
+
+class LegalDocumentOut(BaseModel):
+    kind: str
+    version: str
+    title: str
+    body: str
 
 
 class FavoriteRouteOut(BaseModel):

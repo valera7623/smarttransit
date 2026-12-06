@@ -17,7 +17,9 @@ from app.services.accounts import (
     password_needs_rehash,
     register_account,
     verify_password,
+    withdraw_consent,
 )
+from app.services.legal import CONSENT_VERSION, consent_problem, legal_document
 
 
 def test_newer_favorite_wins_the_conflict() -> None:
@@ -74,10 +76,17 @@ class _Session:
 
     async def execute(self, statement, params=None):
         sql = str(statement)
-        if "UPDATE" in sql or "INSERT" in sql:
+        self.store.setdefault("sql", []).append(sql)
+        if params and "password_hash" in params:
             self.store["saved_hash"] = params["password_hash"]
-            if "INSERT" in sql:
-                return _Rows(
+        if params and "consent_version" in params:
+            self.store["consent_version"] = params["consent_version"]
+        if params and "version" in params:
+            self.store["event_version"] = params["version"]
+        if params and str(params.get("email", "")).startswith("deleted-"):
+            self.store["anonymized_email"] = params["email"]
+        if "INSERT" in sql and "users" in sql:
+            return _Rows(
                     {
                         "id": 1,
                         "email": params["email"],
@@ -133,9 +142,11 @@ def test_login_rehashes_a_legacy_password(monkeypatch) -> None:
 def test_register_stores_600k(monkeypatch) -> None:
     store: dict = {}
     monkeypatch.setattr(accounts, "SessionLocal", lambda: _Session(store))
-    account = asyncio.run(register_account("person@example.com", "Person", "secret-pass"))
+    account = asyncio.run(register_account("person@example.com", "Person", "secret-pass", consent_version="2026-12-06"))
     assert account is not None
     assert store["saved_hash"].split("$")[1] == "600000"
+    assert store["consent_version"] == "2026-12-06"
+    assert store["event_version"] == "2026-12-06"
 
 
 def test_hashing_runs_off_the_event_loop(monkeypatch) -> None:
@@ -158,6 +169,27 @@ def test_hashing_runs_off_the_event_loop(monkeypatch) -> None:
 
     elapsed = asyncio.run(run())
     assert elapsed < 0.15
+
+
+def test_consent_is_a_separate_document() -> None:
+    assert consent_problem(False, CONSENT_VERSION) is not None
+    assert consent_problem(True, "1999-01-01") is not None
+    assert consent_problem(True, CONSENT_VERSION) is None
+    privacy = legal_document("privacy")
+    consent = legal_document("consent")
+    assert privacy["version"] == CONSENT_VERSION
+    assert consent["body"] != privacy["body"]
+    assert "не является политикой" in consent["body"]
+
+
+def test_withdraw_removes_account_data(monkeypatch) -> None:
+    store: dict = {"exists": 7}
+    monkeypatch.setattr(accounts, "SessionLocal", lambda: _Session(store))
+    assert asyncio.run(withdraw_consent(7)) is True
+    assert store["anonymized_email"] == "deleted-7@removed.invalid"
+    assert any("DELETE FROM favorites" in item for item in store["sql"])
+    assert any("DELETE FROM email_tokens" in item for item in store["sql"])
+    assert any("consent_withdrawn_at" in item for item in store["sql"])
 
 
 def test_email_must_have_a_domain() -> None:

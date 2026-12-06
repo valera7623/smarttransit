@@ -44,14 +44,46 @@ class AuthController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<bool> register(String email, String name, String password) {
+  Future<bool> register(String email, String name, String password, {required String consentVersion}) {
     final problem = _validate(email, password, name: name);
     if (problem != null) {
       error = problem;
       notifyListeners();
       return Future.value(false);
     }
-    return _store(() => api.register(email, name, password));
+    if (consentVersion.isEmpty) {
+      error = 'Откройте текст согласия и отметьте его отдельно';
+      notifyListeners();
+      return Future.value(false);
+    }
+    return _store(() => api.register(email, name, password, consentVersion: consentVersion));
+  }
+
+  Future<String?> acceptConsent(String consentVersion) async {
+    try {
+      final next = await api.acceptConsent(consentVersion);
+      session = next.copyWith(token: api.token);
+      notifyListeners();
+      return 'Согласие сохранено';
+    } on ApiException catch (exc) {
+      return exc.message;
+    } catch (error) {
+      AppLog.error('auth consent', error);
+      return 'Не удалось сохранить согласие';
+    }
+  }
+
+  Future<String?> withdrawConsent() async {
+    try {
+      await api.withdrawConsent();
+    } on ApiException catch (exc) {
+      if (exc.status != 401) return exc.message;
+    } catch (error) {
+      AppLog.error('auth withdraw', error);
+      return 'Не удалось отозвать согласие';
+    }
+    await logout();
+    return 'Согласие отозвано, данные аккаунта удалены';
   }
 
   Future<bool> login(String email, String password) {

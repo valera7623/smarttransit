@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from app.api.auth import router as auth_router
 from app.api.favorites import router as favorites_router
@@ -10,8 +10,9 @@ from app.api.stops import router as stops_router
 from app.api.vehicles import router as vehicles_router
 from app.api.deps import CityDep
 from app.core.freshness import policy_dict
-from app.schemas.dto import CityOut, FeedStatusOut, FreshnessPolicyOut, MapCenter, MetaOut, ScheduleStatusOut
+from app.schemas.dto import CityOut, FeedStatusOut, FreshnessPolicyOut, LegalDocumentOut, MapCenter, MetaOut, ScheduleStatusOut
 from app.services.cities import available_cities, city_spec, snapshot_key
+from app.services.legal import legal_document
 from app.services.schedule_import import read_schedule_status, schedule_status_message
 from app.services.live import load_snapshot
 
@@ -22,6 +23,14 @@ router.include_router(vehicles_router)
 router.include_router(favorites_router)
 router.include_router(auth_router)
 router.include_router(trips_router)
+
+
+@router.get("/legal/{kind}", response_model=LegalDocumentOut, tags=["legal"])
+async def legal(kind: str) -> LegalDocumentOut:
+    try:
+        return LegalDocumentOut(**legal_document(kind))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Такого документа нет") from exc
 
 
 @router.get("/cities", response_model=list[CityOut], tags=["system"])

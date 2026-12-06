@@ -138,11 +138,18 @@ class ApiClient {
     ];
   }
 
-  Future<AuthSession> register(String email, String name, String password) async {
+  Future<LegalDocument> legalDocument(String kind) async {
+    final json = await _getMap('/api/v1/legal/$kind');
+    return LegalDocument.fromJson(json);
+  }
+
+  Future<AuthSession> register(String email, String name, String password, {required String consentVersion}) async {
     final decoded = await _post('/api/v1/auth/register', {
       'email': email,
       'name': name,
       'password': password,
+      'consent': true,
+      'consent_version': consentVersion,
     });
     if (decoded is! Map) throw ApiException('Неожиданный ответ сервера');
     return AuthSession.fromJson(Map<String, dynamic>.from(decoded));
@@ -167,6 +174,19 @@ class ApiClient {
 
   Future<void> logoutAll() async {
     await _empty('POST', '/api/v1/auth/logout-all');
+  }
+
+  Future<AuthSession> acceptConsent(String consentVersion) async {
+    final decoded = await _post('/api/v1/auth/consent', {
+      'consent': true,
+      'consent_version': consentVersion,
+    });
+    if (decoded is! Map) throw ApiException('Неожиданный ответ сервера');
+    return AuthSession.fromJson(Map<String, dynamic>.from(decoded));
+  }
+
+  Future<void> withdrawConsent() async {
+    await _empty('POST', '/api/v1/auth/consent/withdraw');
   }
 
   Future<AuthSession> changePassword(String currentPassword, String newPassword) async {
@@ -249,5 +269,23 @@ class ApiClient {
     } catch (_) {
       throw ApiException('Не удалось прочитать ответ сервера');
     }
+  }
+}
+
+class LegalDocument {
+  const LegalDocument({required this.kind, required this.version, required this.title, required this.body});
+
+  final String kind;
+  final String version;
+  final String title;
+  final String body;
+
+  factory LegalDocument.fromJson(Map<String, dynamic> json) {
+    return LegalDocument(
+      kind: json['kind'] as String? ?? '',
+      version: json['version'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      body: json['body'] as String? ?? '',
+    );
   }
 }
