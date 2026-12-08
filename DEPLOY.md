@@ -1,18 +1,17 @@
 # Деплой SmartTransit
 
-Продакшен живёт на VPS `147.45.236.228`, домен `agentbi.online`. Код стоит в `/opt/smarttransit`. На этой машине уже есть другие проекты, порты 80 и 443 занимает Caddy из `/home/valera/gameforge`. SmartTransit свой веб-сервер на 80 не поднимает.
+Продакшен живёт на VPS `147.45.236.228`, домен `agentbi.online`. Код стоит в `/opt/smarttransit`. На этой машине есть другие проекты. Порты 80 и 443 занимает их Caddy (`gameforge-caddy-1`, конфиг `/home/valera/gameforge/Caddyfile`). Свой Caddy SmartTransit слушает только `agentbi.online` и эти порты не публикует, пока их не освободят. API по-прежнему на `8096`.
 
 ## Как это устроено
 
 ```
-браузер → Caddy (80/443, сертификат Let's Encrypt)
-        → 172.19.0.1:8096
-        → контейнер backend (APP_ROLE=api)
-        → Redis и Postgres, порты наружу не опубликованы
+браузер → порты 80/443 (пока чужой Caddy)
+API: 127.0.0.1:8096 → контейнер backend (APP_ROLE=api)
+свой Caddy → backend:8000, только agentbi.online, порты наружу не опубликованы
 контейнер worker (APP_ROLE=worker) опрашивает портал и пишет снимок в Redis
 ```
 
-Caddy для домена описан в `infra/caddy/agentbi.caddy` и вставлен в общий Caddyfile. Явный `http://agentbi.online` перенаправляется на HTTPS, иначе общий блок `http://` уводит запрос на другой сайт.
+Конфиг своего Caddy — `infra/caddy/Caddyfile`. В нём один сайт. Явный `http://agentbi.online` редиректится на `https://agentbi.online`. Журнал доступа выключен. Пока 80 и 443 у чужого Caddy, внешний HTTPS на этот домен свой контейнер не принимает.
 
 `worker` фид не отдаёт наружу. `backend` только читает Redis и держит HTTP и WebSocket. Один опросчик дополнительно держит ключ `feed:leader`.
 

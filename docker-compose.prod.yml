@@ -1,7 +1,7 @@
 name: smarttransit
 
-# На общем VPS порты 80/443 уже занимает Caddy. API публикуется на 8096,
-# а домен agentbi.online проксируется туда из /home/valera/gameforge/Caddyfile.
+# API публикуется на 8096. Свой Caddy обслуживает только agentbi.online
+# и порты 80/443 не публикует: их ещё держит чужой Caddy на этом же IP.
 services:
   postgres:
     image: postgis/postgis:16-3.4
@@ -108,6 +108,16 @@ services:
       retries: 10
       start_period: 180s
     restart: unless-stopped
+    logging: *json-logs
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      backend:
+        condition: service_healthy
     logging: *json-logs
 
 volumes:

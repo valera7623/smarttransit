@@ -1,0 +1,15 @@
+# Caddy только этого проекта. Чужие домены сюда не добавлять.
+# Журнал доступа выключен. Если включите log, не пишите заголовки запроса:
+# в X-Device-Id лежит гостевой идентификатор избранного.
+#
+# Контейнер в одной сети с backend и ходит на порт процесса 8000.
+# На хосте API по-прежнему опубликован как 8096:8000.
+# Порты 80 и 443 этот Caddy не публикует, пока их держит чужой Caddy.
+
+agentbi.online {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+	@http protocol http
+	redir @http https://agentbi.online{uri} permanent
+	reverse_proxy backend:8000
+}

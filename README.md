@@ -144,7 +144,7 @@ GitHub Actions на pull request:
 
 ## Деплой на VPS
 
-Пошагово: [DEPLOY.md](DEPLOY.md). Коротко: код в `/opt/smarttransit`, API на порту `8096`, домен `agentbi.online` проксирует общий Caddy. Обновление без сноса базы:
+Пошагово: [DEPLOY.md](DEPLOY.md). Коротко: код в `/opt/smarttransit`, API на порту `8096`. Свой Caddy обслуживает только `agentbi.online` и не публикует 80/443, пока их держит чужой Caddy на том же IP. Обновление без сноса базы:
 
 ```bash
 cd /opt/smarttransit
