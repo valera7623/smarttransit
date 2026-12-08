@@ -83,9 +83,17 @@ void main() {
       _route(2, '3А', 'tram'),
       _route(3, '7', 'tram'),
     ];
-    expect(suggestRoutes(routes, 'к-7', {'bus', 'tram'}).map((route) => route.id), [1]);
-    expect(suggestRoutes(routes, '7', {'tram'}).map((route) => route.id), [3]);
-    expect(chosenRoute(routes, '7', {'bus', 'tram'}), isNull);
+    expect(suggestRoutes(routes, 'к-7', {'bus', 'tram'}).map((route) => route.id).toList(), [1]);
+    expect(suggestRoutes(routes, '7', {'tram'}).map((route) => route.id).toList(), [3]);
+    expect(chosenRoute(routes, '7', {'bus', 'tram'})?.id, 3);
+    expect(
+      chosenRoute(
+        [_route(3, '7', 'tram'), _route(4, '7', 'bus')],
+        '7',
+        {'bus', 'tram'},
+      ),
+      isNull,
+    );
     expect(chosenRoute(routes, '3а', {'tram'})?.id, 2);
     expect(routeQueryMisses(routes, 'Т15', {'bus', 'tram'}), isTrue);
     expect(routeFitsTypes('tram', {'bus'}), isFalse);
