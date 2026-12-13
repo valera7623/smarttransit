@@ -93,13 +93,28 @@ curl -s -H "X-Device-Id: 550e8400-e29b-41d4-a716-446655440000" http://localhost:
 
 Опрос портала пишет снимок в Redis и публикует его в канал `vehicles:updates`. Каждая копия API только подписана на этот канал, поэтому клиент получает машины с любой реплики. Второго опросчика нет: ключ `feed:leader` держит один процесс.
 
-`APP_ROLE=all` — как раньше, один процесс. В `docker-compose.prod.yml` роль разделена: `worker` опрашивает фид, `backend` отвечает на HTTP и WebSocket. Ещё одну копию API можно добавить сервисом с `APP_ROLE=api` и своим портом, а в Caddy указать оба адреса.
+`APP_ROLE=all` — как раньше, один процесс. В `docker-compose.prod.yml` роль разделена: `worker` опрашивает фид, `backend` отвечает на HTTP и WebSocket.
+
+Вторая копия API — ещё один сервис с той же ролью `api`, тем же `REDIS_URL` и своей публикацией порта. Второго `worker` не добавлять: ключ `feed:leader` всё равно оставит одного опросчика, но два опросчика будут спорить за него. Общий Caddy тогда указывает оба адреса. Свой файл Caddy проекта наружу 80 и 443 не публикует; правится тот Caddy, который уже слушает эти порты.
+
+```yaml
+backend-2:
+  build: ./backend
+  environment:
+    APP_ROLE: api
+    REDIS_URL: redis://smarttransit-redis:6379/0
+    # остальные переменные — как у backend, включая OSRM_BASE_URL и TILE_INTERNAL_URL
+  ports:
+    - "8097:8000"
+```
+
+Проверка после выкладки: `GET /health` (процесс и фид) и `GET /api/v1/map/status` (тайлы и OSRM: `ok`, `down` или `off`). Отказ карты не роняет `/health` и не перезапускает контейнер. `infra/deploy/update.sh` печатает оба ответа и считает деплой успешным по `/health`.
 
 `/health` всегда отвечает 200, если процесс жив. Поле `feed` показывает уровень фида. Резкое падение числа машин, рост среднего возраста и переход в stale, lost или offline пишутся в лог. Если задан `ALERT_WEBHOOK_URL`, туда уходит POST с теми же полями, не чаще чем раз в `ALERT_MIN_SECONDS` (по умолчанию 300). Восстановление фида отправляется сразу.
 
 ## Персональные данные
 
-Политика конфиденциальности и согласие — разные документы: `GET /api/v1/legal/privacy` и `GET /api/v1/legal/consent`. Регистрация сохраняет версию согласия и время. Отзыв в аккаунте обезличивает почту и удаляет избранное этого аккаунта. Уведомление в Роскомнадзор запланировано на 20 декабря 2026: подать его сейчас нельзя, нет ИП или ООО, ИНН и адреса. К той же дате тайлы и пеший маршрут планируется забрать с зарубежных серверов на VPS в России. Статус: [docs/legal/status.md](docs/legal/status.md), план: [docs/legal/rkn-plan.md](docs/legal/rkn-plan.md).
+Политика конфиденциальности и согласие — разные документы: `GET /api/v1/legal/privacy` и `GET /api/v1/legal/consent`. Регистрация сохраняет версию согласия и время. Отзыв в аккаунте обезличивает почту и удаляет избранное этого аккаунта. Уведомление в Роскомнадзор не подано: нет ИП или ООО, ИНН и адреса. Тайлы и пеший маршрут уже считаются на VPS в Петербурге. Версия текстов согласия — `2026-12-06`. Статус: [docs/legal/status.md](docs/legal/status.md), план: [docs/legal/rkn-plan.md](docs/legal/rkn-plan.md).
 
 ## Почта и расписание
 
@@ -203,11 +218,27 @@ C:\flutter-3.50.0\bin\flutter.bat run --dart-define=API_BASE=http://10.0.2.2:800
 
 Cleartext для локального HTTP уже включён в манифесте. Кнопка компаса на карте возвращает камеру к демо-маршрутам, если геолокация уехала в другой город и остановок рядом нет.
 
-## Виджет iOS
+## Виджет iOS и Live Activity
 
-Рядом с Android-виджетом «Прибытия SmartTransit» есть расширение WidgetKit `ArrivalsWidget`. Оно показывает те же избранные остановки и само запрашивает прибытия примерно раз в 15 минут, пока приложение закрыто. Для режима «Я в пути» на iOS 16.2 и новее поднимается Live Activity.
+Код виджета и Live Activity уже в репозитории. Собрать их может только Xcode с подписью Apple: из WSL и Android Studio это не проверяется.
 
-Оба процесса читают группу `group.ru.smarttransit.smartTransit`. Её нужно включить в подписи приложения и расширения, иначе виджет останется на запасном тексте. Android-виджет от этого не меняется.
+Что уже лежит в проекте:
+
+- расширение `ios/ArrivalsWidget`, точка входа `ArrivalsWidgetBundle`: виджет прибытий и Live Activity поездки;
+- `NSSupportsLiveActivities` в `Runner/Info.plist` и в `ArrivalsWidget/Info.plist`;
+- App Group `group.ru.smarttransit.smartTransit` в `Runner/Runner.entitlements` и `ArrivalsWidget/ArrivalsWidget.entitlements`;
+- `TripActivity.swift` собирается и в приложение, и в расширение;
+- Flutter пишет в группу ключи `widget_title`, `widget_body`, `widget_api_base`, `widget_city`, `widget_stops` (`refreshArrivalsBoard`) и вызывает канал `smarttransit/live_activity` методами `show` и `end`.
+
+Что нужно включить в Xcode, иначе подпись выкинет entitlement и группа будет пустой:
+
+1. Apple Developer: у App ID приложения и у App ID расширения одна и та же App Group `group.ru.smarttransit.smartTransit`.
+2. У обоих таргетов, Runner и ArrivalsWidget, capability App Groups с этой группой. Файлы entitlements уже указывают её.
+3. Профили подписи пересоздать после capability. Bundle ID расширения: `ru.smarttransit.smartTransit.ArrivalsWidget`.
+4. Live Activity видна с iOS 16.2. Ниже этой версии канал отвечает успехом и ничего не показывает.
+5. На симуляторе добавить виджет на домашний экран. Пока группа не подписана, виджет остаётся на тексте «Откройте приложение, чтобы увидеть прибытия».
+
+Android-виджет ту же группу не использует.
 
 ## API
 
@@ -216,6 +247,8 @@ Cleartext для локального HTTP уже включён в манифе
 | GET | `/api/v1/meta` | Время сервера и пороги свежести |
 | GET | `/api/v1/routes` | Маршруты и остановки для линий на карте |
 | GET | `/api/v1/vehicles` | Снимок машин. При сбое Redis — 200 и `degraded: true` |
+| GET | `/api/v1/map/status` | Тайлы и OSRM: `ok`, `down` или `off`. На `/health` не влияет |
+| GET | `/api/v1/tiles/{z}/{x}/{y}.png` | PNG своего тайл-сервера |
 | GET | `/api/v1/stops/nearby` | Остановки в радиусе и ближайшие прибытия |
 | GET | `/api/v1/stops/{id}/arrivals` | Прогноз по остановке |
 | GET/PUT/DELETE | `/api/v1/favorites` | Избранное устройства |

@@ -16,6 +16,7 @@ from app.services.cities import available_cities, city_spec, snapshot_key, sourc
 from app.services.legal import legal_document
 from app.services.schedule_import import read_schedule_status, schedule_status_message
 from app.services.live import load_snapshot
+from app.services.map_status import map_status
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(stops_router)
@@ -33,6 +34,12 @@ async def legal(kind: str) -> LegalDocumentOut:
         return LegalDocumentOut(**legal_document(kind))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Такого документа нет") from exc
+
+
+@router.get("/map/status", tags=["map"])
+async def map_services() -> dict[str, str]:
+    """Тайлы и OSRM. Не входит в /health: их отказ не перезапускает API."""
+    return await map_status()
 
 
 @router.get("/cities", response_model=list[CityOut], tags=["system"])

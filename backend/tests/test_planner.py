@@ -61,6 +61,12 @@ def test_direct_ride_between_three_stops() -> None:
     assert ride.path[-1].lat == dest.lat
 
 
+def test_osrm_without_a_line_stays_empty() -> None:
+    assert parse_osrm_route({}) is None
+    assert parse_osrm_route({"code": "Ok", "routes": []}) is None
+    assert parse_osrm_route({"routes": [{"geometry": {"coordinates": [[30.3, 59.9]]}}]}) is None
+
+
 def test_osrm_geojson_becomes_a_walking_line() -> None:
     parsed = parse_osrm_route(
         {

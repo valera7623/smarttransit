@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -48,6 +49,7 @@ class _MapPageState extends State<MapPage> {
   bool _missingRoute = false;
   String _queryText = '';
   bool _filtersOpen = false;
+  bool _tilesDown = false;
 
   static const _demo = LatLng(AppConfig.demoLat, AppConfig.demoLon);
 
@@ -149,7 +151,20 @@ class _MapPageState extends State<MapPage> {
     unawaited(_saveTypes());
   }
 
+  void _noteTileError(int x, int y, int z) {
+    if (_tilesDown || !mounted) return;
+    try {
+      final camera = _mapController.camera;
+      final center = slippyTile(camera.center.latitude, camera.center.longitude, z);
+      if (x != center.x || y != center.y) return;
+    } catch (_) {
+      return;
+    }
+    setState(() => _tilesDown = true);
+  }
+
   void _onMoved(MapCamera camera, bool hasGesture) {
+    if (_tilesDown) setState(() => _tilesDown = false);
     if (!hasGesture) return;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 400), () {
@@ -218,6 +233,10 @@ class _MapPageState extends State<MapPage> {
             TileLayer(
               urlTemplate: '${AppConfig.apiRoot}/api/v1/tiles/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.smarttransit.smart_transit',
+              // Запасного адреса нет: чужой тайл-сервер не вызываем.
+              errorTileCallback: (tile, error, stackTrace) {
+                _noteTileError(tile.coordinates.x, tile.coordinates.y, tile.coordinates.z);
+              },
             ),
             _RouteLine(routeFilter: _routeId, selectedVehicleId: _selectedId),
             const _TripLines(),
@@ -245,6 +264,10 @@ class _MapPageState extends State<MapPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const ConnectionBanner(),
+              if (_tilesDown) ...[
+                const SizedBox(height: 8),
+                const _TileGapNote(),
+              ],
               const SizedBox(height: 8),
               Padding(
                 padding: const EdgeInsets.only(right: 56),
@@ -923,6 +946,35 @@ class _QuietMap extends StatelessWidget {
               ? 'Машин на карте нет. Фид не отвечает, время прибытия можно смотреть по расписанию.$scheduleLine'
               : 'Рядом нет машин. Нажмите обновление или сдвиньте карту.$scheduleLine',
           style: TextStyle(color: palette.ink, height: 1.3, fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+  }
+}
+
+/// Тайл slippy map, в который попадает точка. Совпадает с формулой в infra/maps/verify.sh.
+({int x, int y}) slippyTile(double lat, double lon, int z) {
+  final n = 1 << z;
+  final x = ((lon + 180.0) / 360.0 * n).floor();
+  final latRad = lat * math.pi / 180.0;
+  final y = ((1.0 - math.log(math.tan(latRad) + 1.0 / math.cos(latRad)) / math.pi) / 2.0 * n).floor();
+  return (x: x, y: y);
+}
+
+class _TileGapNote extends StatelessWidget {
+  const _TileGapNote();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.transit;
+    return Material(
+      color: palette.card.withValues(alpha: 0.96),
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Text(
+          'Подложка карты сейчас недоступна. Машины и остановки остаются на экране.',
+          style: TextStyle(color: palette.ink, height: 1.3),
         ),
       ),
     );

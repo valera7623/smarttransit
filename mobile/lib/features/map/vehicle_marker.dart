@@ -45,6 +45,7 @@ class VehicleMarker extends StatelessWidget {
           children: [
             VehicleHeadingBadge(
               label: vehicle.routeShortName,
+              transportType: vehicle.transportType,
               color: lost ? const Color(0xFF5E6A7D) : color,
               ring: lost
                   ? const Color(0xFF8B93A1)
@@ -74,6 +75,7 @@ class VehicleHeadingBadge extends StatelessWidget {
   const VehicleHeadingBadge({
     super.key,
     required this.label,
+    required this.transportType,
     required this.color,
     required this.ring,
     required this.bearingDegrees,
@@ -83,6 +85,7 @@ class VehicleHeadingBadge extends StatelessWidget {
   });
 
   final String label;
+  final String transportType;
   final Color color;
   final Color ring;
   final double bearingDegrees;
@@ -99,7 +102,11 @@ class VehicleHeadingBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final diameter = _diameter;
+    final tram = transportType == 'tram';
+    final trolley = transportType == 'trolley';
+    final outer = trolley ? diameter + 6 : diameter;
     return SizedBox(
+      key: ValueKey('marker-$transportType'),
       width: 64,
       height: 64,
       child: Stack(
@@ -110,7 +117,7 @@ class VehicleHeadingBadge extends StatelessWidget {
               angle: bearingDegrees * math.pi / 180,
               child: CustomPaint(
                 size: const Size(64, 64),
-                painter: VehicleHeadingPainter(color: color, radius: diameter / 2),
+                painter: VehicleHeadingPainter(color: color, radius: outer / 2),
               ),
             ),
           if (lost)
@@ -119,12 +126,23 @@ class VehicleHeadingBadge extends StatelessWidget {
               child: Icon(Icons.gps_off, size: 12, color: Color(0xFF8B93A1)),
             ),
           Container(
+            width: outer,
+            height: outer,
+            alignment: Alignment.center,
+            decoration: trolley
+                ? BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: color, width: 1.5),
+                  )
+                : null,
+            child: Container(
             width: diameter,
             height: diameter,
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: lost ? const Color(0xFFF4F5F7) : Colors.white,
-              shape: BoxShape.circle,
+              shape: tram ? BoxShape.rectangle : BoxShape.circle,
+              borderRadius: tram ? BorderRadius.circular(8) : null,
               border: Border.all(color: ring, width: selected ? 2.5 : 1.5),
               boxShadow: const [
                 BoxShadow(color: Color(0x33000000), blurRadius: 3, offset: Offset(0, 1)),
@@ -145,6 +163,7 @@ class VehicleHeadingBadge extends StatelessWidget {
                 ),
               ),
             ),
+          ),
           ),
         ],
       ),

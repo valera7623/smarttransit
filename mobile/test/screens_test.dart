@@ -10,6 +10,7 @@ import 'package:smart_transit/core/theme.dart';
 import 'package:smart_transit/features/account/auth_controller.dart';
 import 'package:smart_transit/features/favorites/favorites_controller.dart';
 import 'package:smart_transit/features/favorites/favorites_page.dart';
+import 'package:smart_transit/features/map/map_page.dart';
 import 'package:smart_transit/features/map/nearby_sheet.dart';
 import 'package:smart_transit/features/map/vehicle_marker.dart';
 import 'package:smart_transit/features/stops/stops_controller.dart';
@@ -87,6 +88,52 @@ void main() {
     final headings = tester.widgetList<VehicleHeadingBadge>(find.byType(VehicleHeadingBadge));
     expect(headings.where((badge) => badge.showHeading).length, 1);
     expect(headings.singleWhere((badge) => badge.showHeading).bearingDegrees, 90);
+    expect(find.byKey(const ValueKey('marker-bus')), findsNWidgets(2));
+  });
+
+  testWidgets('стрелка остаётся при задержке и снимается при потере', (tester) async {
+    Future<void> pump(Freshness freshness, double age) {
+      return tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VehicleMarker(
+              vehicle: _vehicle(),
+              freshness: freshness,
+              age: age,
+              selected: false,
+            ),
+          ),
+        ),
+      );
+    }
+
+    await pump(Freshness.delayed, 20);
+    expect(find.text('20 сек назад'), findsOneWidget);
+    expect(tester.widget<VehicleHeadingBadge>(find.byType(VehicleHeadingBadge)).showHeading, isTrue);
+
+    await pump(Freshness.stale, 60);
+    expect(find.text('1 мин назад'), findsOneWidget);
+    expect(tester.widget<VehicleHeadingBadge>(find.byType(VehicleHeadingBadge)).showHeading, isTrue);
+
+    await pump(Freshness.lost, 130);
+    expect(tester.widget<VehicleHeadingBadge>(find.byType(VehicleHeadingBadge)).showHeading, isFalse);
+    expect(find.byIcon(Icons.gps_off), findsOneWidget);
+  });
+
+  testWidgets('курс маркера обновляется, вид транспорта виден по форме', (tester) async {
+    await tester.pumpWidget(_oneMarker(_vehicle(bearing: 15, transportType: 'trolley')));
+    expect(tester.widget<VehicleHeadingBadge>(find.byType(VehicleHeadingBadge)).bearingDegrees, 15);
+    expect(find.byKey(const ValueKey('marker-trolley')), findsOneWidget);
+
+    await tester.pumpWidget(_oneMarker(_vehicle(bearing: 200, transportType: 'tram')));
+    expect(tester.widget<VehicleHeadingBadge>(find.byType(VehicleHeadingBadge)).bearingDegrees, 200);
+    expect(find.byKey(const ValueKey('marker-tram')), findsOneWidget);
+  });
+
+  test('тайл центра Петербурга считается так же, как на сервере', () {
+    final tile = slippyTile(59.9343, 30.3351, 13);
+    expect(tile.x, 4786);
+    expect(tile.y, 2381);
   });
 
   testWidgets('баннер называет недоступный фид и загрузку расписания', (tester) async {
@@ -137,17 +184,25 @@ Widget _app({
   );
 }
 
-Vehicle _vehicle() {
+Widget _oneMarker(Vehicle vehicle) {
+  return MaterialApp(
+    home: Scaffold(
+      body: VehicleMarker(vehicle: vehicle, freshness: Freshness.fresh, age: 4, selected: false),
+    ),
+  );
+}
+
+Vehicle _vehicle({double bearing = 90, String transportType = 'bus'}) {
   return Vehicle(
     id: 'v1',
     routeId: 12,
     routeShortName: '12',
     headsign: 'Парк',
-    transportType: 'bus',
+    transportType: transportType,
     color: '#1F9D78',
     lat: 59.93,
     lon: 30.33,
-    bearing: 90,
+    bearing: bearing,
     speedMps: 5,
     nextStopName: null,
     dwelling: false,
