@@ -7,6 +7,10 @@ import '../../shared/format.dart';
 import '../arrivals/freshness_badge.dart';
 import '../vehicles/vehicle.dart';
 
+/// Квадрат маркера. Центр совпадает с координатой машины.
+const vehicleMarkerWidth = 76.0;
+const vehicleMarkerHeight = 88.0;
+
 Color parseHex(String hex) {
   var value = hex.replaceAll('#', '');
   if (value.length == 6) value = 'FF$value';
@@ -33,42 +37,149 @@ class VehicleMarker extends StatelessWidget {
     final lost = freshness == Freshness.lost;
     return Opacity(
       opacity: freshnessOpacity(freshness),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: SizedBox(
+        width: vehicleMarkerWidth,
+        height: vehicleMarkerHeight,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            VehicleHeadingBadge(
+              label: vehicle.routeShortName,
+              color: lost ? const Color(0xFF5E6A7D) : color,
+              ring: lost
+                  ? const Color(0xFF8B93A1)
+                  : (selected ? color : freshnessColor(freshness)),
+              bearingDegrees: vehicle.bearing,
+              showHeading: !lost,
+              selected: selected,
+              lost: lost,
+            ),
+            if (freshness != Freshness.fresh)
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Text(
+                  formatAge(age),
+                  style: const TextStyle(fontSize: 10, color: Color(0xFF5E6A7D), height: 1),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Кружок номера и треугольный нос по курсу. Номер не вращается.
+class VehicleHeadingBadge extends StatelessWidget {
+  const VehicleHeadingBadge({
+    super.key,
+    required this.label,
+    required this.color,
+    required this.ring,
+    required this.bearingDegrees,
+    required this.showHeading,
+    required this.selected,
+    required this.lost,
+  });
+
+  final String label;
+  final Color color;
+  final Color ring;
+  final double bearingDegrees;
+  final bool showHeading;
+  final bool selected;
+  final bool lost;
+
+  double get _diameter {
+    if (label.length <= 2) return 32;
+    if (label.length == 3) return 36;
+    return 42;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final diameter = _diameter;
+    return SizedBox(
+      width: 64,
+      height: 64,
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          if (!lost)
+          if (showHeading)
             Transform.rotate(
-              angle: vehicle.bearing * math.pi / 180,
-              child: Icon(Icons.arrow_drop_up, size: 18, color: color),
-            )
-          else
-            const Icon(Icons.gps_off, size: 14, color: Color(0xFF8B93A1)),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-            decoration: BoxDecoration(
-              color: lost ? const Color(0xFFF4F5F7) : Colors.white,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: selected ? color : freshnessColor(freshness),
-                width: selected ? 2.5 : 1.5,
+              angle: bearingDegrees * math.pi / 180,
+              child: CustomPaint(
+                size: const Size(64, 64),
+                painter: VehicleHeadingPainter(color: color, radius: diameter / 2),
               ),
             ),
-            child: Text(
-              vehicle.routeShortName,
-              style: TextStyle(
-                color: lost ? const Color(0xFF5E6A7D) : color,
-                fontWeight: FontWeight.w800,
-                fontSize: 12,
+          if (lost)
+            const Align(
+              alignment: Alignment(0, -0.95),
+              child: Icon(Icons.gps_off, size: 12, color: Color(0xFF8B93A1)),
+            ),
+          Container(
+            width: diameter,
+            height: diameter,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: lost ? const Color(0xFFF4F5F7) : Colors.white,
+              shape: BoxShape.circle,
+              border: Border.all(color: ring, width: selected ? 2.5 : 1.5),
+              boxShadow: const [
+                BoxShadow(color: Color(0x33000000), blurRadius: 3, offset: Offset(0, 1)),
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: color,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                    height: 1,
+                  ),
+                ),
               ),
             ),
           ),
-          if (freshness != Freshness.fresh)
-            Text(
-              formatAge(age),
-              style: const TextStyle(fontSize: 10, color: Color(0xFF5E6A7D)),
-            ),
         ],
       ),
     );
+  }
+}
+
+/// Нос смотрит вверх. Снаружи его поворачивают на курс: 0° север, по часовой.
+class VehicleHeadingPainter extends CustomPainter {
+  const VehicleHeadingPainter({required this.color, required this.radius});
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final tipY = center.dy - radius - 10;
+    final baseY = center.dy - radius + 3;
+    const half = 6.5;
+
+    Path triangle(double grow) {
+      return Path()
+        ..moveTo(center.dx, tipY - grow)
+        ..lineTo(center.dx - half - grow, baseY)
+        ..lineTo(center.dx + half + grow, baseY)
+        ..close();
+    }
+
+    canvas.drawPath(triangle(1.8), Paint()..color = const Color(0xFFFFFFFF));
+    canvas.drawPath(triangle(0), Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(VehicleHeadingPainter oldDelegate) {
+    return oldDelegate.color != color || oldDelegate.radius != radius;
   }
 }

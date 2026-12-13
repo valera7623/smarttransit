@@ -77,6 +77,8 @@ services:
       LOG_FORMAT: json
       APP_ROLE: api
       OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
+      TILE_INTERNAL_URL: ${TILE_INTERNAL_URL:-http://tiles:8080}
+      TILE_RASTER_PATH: "/styles/basic-preview/{z}/{x}/{y}.png"
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://agentbi.online}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -110,6 +112,27 @@ services:
     restart: unless-stopped
     logging: *json-logs
 
+  # Пеший граф только внутри сети compose. На хост порт не публикуем.
+  osrm:
+    image: osrm/osrm-backend:v5.25.0
+    entrypoint: ["osrm-routed"]
+    command: ["--algorithm", "mld", "/data/spb.osrm"]
+    volumes:
+      - osrm-data:/data
+    mem_limit: 768m
+    restart: unless-stopped
+    logging: *json-logs
+
+  # PNG стиля basic-preview. Телефон ходит на API, не на этот контейнер.
+  tiles:
+    image: maptiler/tileserver-gl:v5.3.1
+    volumes:
+      - tiles-data:/data
+    mem_limit: 1g
+    shm_size: 256mb
+    restart: unless-stopped
+    logging: *json-logs
+
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -123,3 +146,5 @@ services:
 volumes:
   pgdata:
   gtfs-cache:
+  osrm-data:
+  tiles-data:

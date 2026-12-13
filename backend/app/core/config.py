@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     favorite_sync_per_minute: int = 30
     # Публичный сервер OSRM подходит для разработки. Свой инстанс задаётся через OSRM_BASE_URL.
     osrm_base_url: str = "https://router.project-osrm.org"
+    # Пусто — GET /api/v1/tiles отвечает 404 и никуда не ходит. На сервере это http://tiles:8080.
+    tile_internal_url: str = ""
+    tile_raster_path: str = "/styles/basic-preview/{z}/{x}/{y}.png"
     # spb — живой GTFS-Realtime Петербурга, sim — встроенная демо-сеть Москвы.
     feed_source: str = "spb"
     feed_poll_seconds: float = 10.0

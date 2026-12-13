@@ -16,6 +16,12 @@ def test_route_type_mapping() -> None:
     assert transport_type_of("4") is None
 
 
+def test_portal_column_keeps_trolley_apart_from_bus() -> None:
+    catalog = parse_gtfs_zip(_portal_zip())
+    kinds = {route.gtfs_id: route.transport_type for route in catalog.routes}
+    assert kinds == {"T1": "trolley", "B1": "bus", "R1": "tram"}
+
+
 def test_parse_gtfs_zip_keeps_one_direction() -> None:
     catalog = parse_gtfs_zip(_zip())
     assert [stop.gtfs_id for stop in catalog.stops] == ["S1", "S2"]
@@ -114,6 +120,32 @@ def _forecast(now: datetime, eta: int) -> bytes:
     stop.stop_id = "S2"
     stop.arrival.time = int(now.timestamp()) + eta
     return feed.SerializeToString()
+
+
+def _portal_zip() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "routes.txt",
+            "route_id,route_short_name,route_long_name,route_type,transport_type\n"
+            "T1,5,Троллейбус,3,trolley\n"
+            "B1,5,Автобус,3,bus\n"
+            "R1,10,Трамвай,0,tram\n",
+        )
+        archive.writestr(
+            "stops.txt",
+            "stop_id,stop_name,stop_lat,stop_lon\nS1,Альфа,59.93,30.31\nS2,Бета,59.94,30.32\n",
+        )
+        archive.writestr(
+            "trips.txt",
+            "trip_id,route_id,direction_id\nA,T1,0\nB,B1,0\nC,R1,0\n",
+        )
+        archive.writestr(
+            "stop_times.txt",
+            "trip_id,stop_id,stop_sequence\n"
+            "A,S1,1\nA,S2,2\nB,S1,1\nB,S2,2\nC,S1,1\nC,S2,2\n",
+        )
+    return buffer.getvalue()
 
 
 def _zip() -> bytes:

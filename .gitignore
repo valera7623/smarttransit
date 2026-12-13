@@ -26,3 +26,10 @@ mobile/ios/.symlinks/
 
 .DS_Store
 *.log
+
+# Выгрузки карты и граф OSRM на сервере живут в томах Docker, не в git.
+*.osm.pbf
+*.mbtiles
+*.osrm
+*.osrm.*
+infra/maps/work/

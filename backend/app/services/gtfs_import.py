@@ -65,6 +65,17 @@ def transport_type_of(route_type: str) -> str | None:
     return None
 
 
+# Портал Петербурга пишет вид в свою колонку. У троллейбуса route_type остаётся 3, как у автобуса.
+_PORTAL_TRANSPORT = {"bus": "bus", "trolley": "trolley", "tram": "tram"}
+
+
+def transport_kind(row: dict[str, str]) -> str | None:
+    portal = (row.get("transport_type") or "").strip().lower()
+    if portal in _PORTAL_TRANSPORT:
+        return _PORTAL_TRANSPORT[portal]
+    return transport_type_of(row.get("route_type", "3"))
+
+
 def parse_gtfs_zip(payload: bytes) -> GtfsCatalog:
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         routes = _routes(archive)
@@ -280,7 +291,7 @@ async def replace_catalog(catalog: GtfsCatalog) -> None:
 def _routes(archive: zipfile.ZipFile) -> list[ParsedRoute]:
     routes: list[ParsedRoute] = []
     for row in _csv(archive, "routes.txt"):
-        kind = transport_type_of(row.get("route_type", "3"))
+        kind = transport_kind(row)
         if kind is None:
             continue
         gtfs_id = row.get("route_id", "").strip()

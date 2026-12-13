@@ -216,7 +216,7 @@ class _MapPageState extends State<MapPage> {
           ),
           children: [
             TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+              urlTemplate: '${AppConfig.apiRoot}/api/v1/tiles/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.smarttransit.smart_transit',
             ),
             _RouteLine(routeFilter: _routeId, selectedVehicleId: _selectedId),
@@ -645,8 +645,9 @@ class _VehicleMarkers extends StatelessWidget {
           ))
             Marker(
               point: LatLng(vehicle.lat, vehicle.lon),
-              width: 84,
-              height: 72,
+              width: vehicleMarkerWidth,
+              height: vehicleMarkerHeight,
+              alignment: Alignment.center,
               child: GestureDetector(
                 onTap: () => onSelect(vehicle.id),
                 child: VehicleMarker(

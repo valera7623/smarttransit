@@ -7,6 +7,7 @@ from app.api.favorites import router as favorites_router
 from app.api.trips import router as trips_router
 from app.api.lines import router as lines_router
 from app.api.stops import router as stops_router
+from app.api.tiles import router as tiles_router
 from app.api.vehicles import router as vehicles_router
 from app.api.deps import CityDep
 from app.core.freshness import policy_dict
@@ -23,6 +24,7 @@ router.include_router(vehicles_router)
 router.include_router(favorites_router)
 router.include_router(auth_router)
 router.include_router(trips_router)
+router.include_router(tiles_router)
 
 
 @router.get("/legal/{kind}", response_model=LegalDocumentOut, tags=["legal"])

@@ -84,7 +84,9 @@ void main() {
     expect(find.text('12'), findsNWidgets(2));
     expect(find.text('2 мин назад'), findsOneWidget);
     expect(find.byIcon(Icons.gps_off), findsOneWidget);
-    expect(find.byIcon(Icons.arrow_drop_up), findsOneWidget);
+    final headings = tester.widgetList<VehicleHeadingBadge>(find.byType(VehicleHeadingBadge));
+    expect(headings.where((badge) => badge.showHeading).length, 1);
+    expect(headings.singleWhere((badge) => badge.showHeading).bearingDegrees, 90);
   });
 
   testWidgets('баннер называет недоступный фид и загрузку расписания', (tester) async {
