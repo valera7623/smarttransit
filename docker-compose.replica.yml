@@ -12,6 +12,12 @@ services:
     profiles: ["replica"]
     image: smarttransit-backend
     container_name: smarttransit-backend-2
+    # Тот же потолок, что у первой копии: вторая реплика не должна съесть запас соседей.
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     environment:
       DATABASE_URL: postgresql+asyncpg://smarttransit:${POSTGRES_PASSWORD:-smarttransit}@postgres:5432/smarttransit
       REDIS_URL: redis://smarttransit-redis:6379/0

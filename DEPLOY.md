@@ -151,6 +151,62 @@ journalctl -t smarttransit-feed --since "1 hour ago"
 
 С машины разработчика те же проверки: `make health`, если API проброшен на `127.0.0.1:8096`. Для удалённого сервера: `curl -fsS https://agentbi.online/health`.
 
+## Работа на VPS с другими проектами
+
+На `147.45.236.228` вместе со SmartTransit крутятся aegisai и gameforge. Машина около 3,9 ГБ RAM. Caddy gameforge слушает 80 и 443, его не останавливают. `docker compose down` и особенно `down -v` здесь не используют: `-v` удалит тома Postgres, Redis, тайлов и OSRM.
+
+Посмотреть, кто сколько ест:
+
+```bash
+cd /opt/smarttransit
+sh infra/deploy/neighbors.sh status
+```
+
+Это `free -h` и `docker stats` по всем контейнерам. Перед сборкой карты (OSRM или тайлы) нужна свободная RAM от 2 ГБ:
+
+```bash
+sh infra/deploy/neighbors.sh check
+```
+
+Если проверки не хватает, соседей останавливают без удаления томов и без Caddy:
+
+```bash
+sh infra/deploy/neighbors.sh pause
+```
+
+Скрипт пишет имена в `/var/tmp/smarttransit-neighbors-stopped.txt` и делает `docker stop`. После сборки:
+
+```bash
+sh infra/deploy/neighbors.sh resume
+```
+
+`resume` запускает только этот список. Чужие остановленные контейнеры он не включает.
+
+Потолки памяти SmartTransit лежат в `docker-compose.prod.yml`. Это не резерв: контейнер может занять меньше, но не больше. Они включаются при пересоздании контейнера, правка файла сама процессы не трогает.
+
+| Сервис | Потолок | Почему |
+| --- | --- | --- |
+| tiles | 1 ГБ | Уже работал так. Общая память 256 МБ входит в потолок, ниже резать растеризацию нельзя |
+| osrm | 768 МБ | Городской граф foot уже укладывался. Сборку графа этот контейнер не делает |
+| worker | 768 МБ | Опрос фида и импорт GTFS в одном процессе |
+| postgres | 512 МБ | Каталог небольшой. `shared_buffers=128MB`, `max_connections=50`, чтобы не упереться в потолок |
+| backend и backend-2 | 512 МБ | Граф маршрутов в памяти API. Вторая копия не безлимитная |
+| redis | 128 МБ | Свои 64 МБ и политика `noeviction`: снимок фида не вытесняется |
+| свой caddy | 128 МБ | Наружу почти не работает |
+
+Следующий `update.sh` пересоздаст backend и worker, и их потолки начнут действовать. Postgres, Redis, тайлы и OSRM получат потолок только когда их пересоздадут отдельно, по одному, без `-v`:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --no-deps postgres
+docker compose -f docker-compose.prod.yml up -d --no-deps smarttransit-redis
+docker compose -f docker-compose.prod.yml up -d --no-deps osrm
+docker compose -f docker-compose.prod.yml up -d --no-deps tiles
+```
+
+Короткий обрыв будет только у того сервиса, который пересоздаётся. Если Postgres после этого неhealthy, смотрят `docker compose logs postgres` и при нужде возвращают старый `command` из git, снова `up -d --no-deps postgres`. Данные в томе остаются.
+
+Когда памяти не хватает прямо сейчас: `status`, затем `pause`, тяжёлая сборка, `resume`. Caddy не останавливать. `down -v` не запускать. Выносить тайлы или OSRM на другую машину пока не нужно: их потолки уже самые большие и предсказуемые, а телефон ходит только в API.
+
 ## Клиент
 
 Новый APK собирается отдельно и на VPS сам не попадает. В Android Studio открывают каталог `mobile` (или копию `C:\Users\valer\AndroidStudioProjects\smart_transit`). Адрес API по умолчанию уже `https://agentbi.online`.

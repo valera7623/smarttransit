@@ -2,6 +2,12 @@ name: smarttransit
 
 # API публикуется на 8096. Свой Caddy обслуживает только agentbi.online
 # и порты 80/443 не публикует: их ещё держит чужой Caddy на этом же IP.
+#
+# mem_limit — потолок, не резерв. Его применяет docker compose up при
+# пересоздании контейнера. deploy.resources.limits.memory повторяет то же
+# число. Сумма потолков близка к 4 ГБ машины, обычный расход ниже:
+# потолок нужен, чтобы один процесс не забрал RAM у aegisai и gameforge.
+# Откат — убрать строку и снова up -d --no-deps этого сервиса. Тома не трогать.
 services:
   postgres:
     image: postgis/postgis:16-3.4
@@ -17,6 +23,25 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    # Каталог небольшой. 512 МБ хватает на чтение и импорт расписания,
+    # shared_buffers специально ниже потолка, иначе Postgres не стартует.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - max_connections=50
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     restart: unless-stopped
     logging: &json-logs
       driver: json-file
@@ -27,7 +52,20 @@ services:
   smarttransit-redis:
     image: redis:7-alpine
     hostname: smarttransit-redis
-    command: ["redis-server", "--protected-mode", "no"]
+    # noeviction: при нехватке своих 64 МБ Redis откажет в записи, а не сотрёт снимок фида.
+    command:
+      - redis-server
+      - --protected-mode
+      - "no"
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - noeviction
+    mem_limit: 128m
+    deploy:
+      resources:
+        limits:
+          memory: 128m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -63,6 +101,12 @@ services:
         condition: service_healthy
       smarttransit-redis:
         condition: service_healthy
+    # В этом процессе живёт и опрос фида, и импорт GTFS. Потолок выше, чем у API.
+    mem_limit: 768m
+    deploy:
+      resources:
+        limits:
+          memory: 768m
     restart: unless-stopped
     logging: *json-logs
 
@@ -109,10 +153,17 @@ services:
       timeout: 5s
       retries: 10
       start_period: 180s
+    # Граф маршрутов в памяти процесса. 512 МБ покрывает каталог Петербурга.
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     restart: unless-stopped
     logging: *json-logs
 
   # Пеший граф только внутри сети compose. На хост порт не публикуем.
+  # 768 МБ уже хватало osrm-routed на городском графе. Сборку графа этот контейнер не делает.
   osrm:
     image: osrm/osrm-backend:v5.25.0
     entrypoint: ["osrm-routed"]
@@ -120,15 +171,24 @@ services:
     volumes:
       - osrm-data:/data
     mem_limit: 768m
+    deploy:
+      resources:
+        limits:
+          memory: 768m
     restart: unless-stopped
     logging: *json-logs
 
   # PNG стиля basic-preview. Телефон ходит на API, не на этот контейнер.
+  # 1 ГБ не снижаем: /dev/shm 256 МБ входит в тот же потолок, на растеризацию остаётся остальное.
   tiles:
     image: maptiler/tileserver-gl:v5.3.1
     volumes:
       - tiles-data:/data
     mem_limit: 1g
+    deploy:
+      resources:
+        limits:
+          memory: 1g
     shm_size: 256mb
     restart: unless-stopped
     logging: *json-logs
@@ -141,6 +201,12 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    # Свой Caddy наружу почти не работает: 80/443 держит gameforge. Потолок маленький.
+    mem_limit: 128m
+    deploy:
+      resources:
+        limits:
+          memory: 128m
     logging: *json-logs
 
 volumes:
