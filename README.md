@@ -185,7 +185,7 @@ sudo sh infra/deploy/update.sh
 
 Проверка с сервера: `curl -fsS http://127.0.0.1:8096/health`. Снаружи: `https://agentbi.online/health`. Логи: `docker compose -f docker-compose.prod.yml logs --tail=100 backend worker`.
 
-Пароль root в репозиторий не кладётся. Переход на SSH-ключ и отключение пароля описаны в DEPLOY.md, скрипт `infra/security/harden-ssh.sh` сам ничего не меняет, пока его не запустят с `--apply` и пока в `authorized_keys` нет ключа.
+Пароль root в репозиторий не кладётся. Переход на ключ описан в DEPLOY.md. `infra/security/harden-ssh.sh` без `--apply` только печатает план. С `--apply` он сначала сверяет `sshd -T` и возвращает файл, если пароль не выключился в действующем конфиге.
 
 Тесты доменной логики, без Docker:
 
