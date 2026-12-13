@@ -69,7 +69,7 @@ sh infra/deploy/replica.sh start
 sh infra/deploy/replica.sh check
 ```
 
-`check` проходит, если `/health` говорит `role=api` и `ingest` не `true`, фид и список машин читаются, а в логе нет `feed poll`, `schedule import` и `ready: live feed`. Нормальная строка лога: `reads Redis only`.
+`check` проходит, если `/health` говорит `role=api` и `ingest` не `true`, фид и список машин читаются, а в логе нет запуска опроса (`feed poll skipped`, `spb feed started`, `ready: live feed`) и импорта (`schedule import started`, `skipped` или `failed`). Строка `reads Redis only; feed poll and schedule import stay on the worker` как раз норма.
 
 Дальше руками:
 
@@ -150,6 +150,107 @@ journalctl -t smarttransit-feed --since "1 hour ago"
 Таймер раз в минуту спрашивает health и статус фида и пишет в syslog, если уровень не `fresh` и не `delayed`. Логи контейнеров режутся: 10 МБ, 5 файлов.
 
 С машины разработчика те же проверки: `make health`, если API проброшен на `127.0.0.1:8096`. Для удалённого сервера: `curl -fsS https://agentbi.online/health`.
+
+## Применить коммиты 9f3349f, 1c7625e и 68fa70b
+
+Живой фид при этом не гасят целиком. `docker compose down` и `down -v` не используют. Общий Caddy gameforge не правят, пока реплика отдельно не проверена. `harden-ssh.sh --apply` в этот проход не входит.
+
+### Проверить, ничего не меняя
+
+На сервере, из сессии, которую не закрывают:
+
+```bash
+cd /opt/smarttransit
+git status -sb
+git rev-parse --short HEAD
+sh infra/deploy/neighbors.sh status
+sh infra/deploy/neighbors.sh check
+curl -fsS http://127.0.0.1:8096/health
+sudo sh infra/security/harden-ssh.sh
+```
+
+`HEAD` должен стать `9f3349f` только после pull ниже. Пока он старее, потолков в работающих контейнерах ещё нет. Скрипт соседей в конце `status` печатает таблицу `docker stats`. Проверка SSH без `--apply` заканчивается фразой «Ничего не записано». Если в `check` меньше 2 ГБ свободно, перед пересозданием Postgres и тайлов сначала `pause`, потом обязательно `resume`.
+
+### Применить потолки памяти
+
+```bash
+cd /opt/smarttransit
+sudo sh infra/deploy/update.sh
+```
+
+Скрипт сам делает `git pull --ff-only`, собирает образ и пересоздаёт только `backend` и `worker`. Короткий обрыв — на замене API. Postgres, Redis, тайлы, OSRM и Caddy он не пересоздаёт, поэтому их потолки нужно включить отдельно, по одному:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --no-deps smarttransit-redis
+docker compose -f docker-compose.prod.yml up -d --no-deps postgres
+docker compose -f docker-compose.prod.yml up -d --no-deps osrm
+docker compose -f docker-compose.prod.yml up -d --no-deps tiles
+```
+
+Redis без тома: после пересоздания снимок фида пуст, пока worker не опросит портал, обычно один цикл. Каталог Postgres остаётся в томе. Если Postgres не становится healthy, смотрят `docker compose -f docker-compose.prod.yml logs --tail=80 postgres` и возвращают прежний `command` из git, снова `up -d --no-deps postgres`.
+
+Лимит уже в контейнере, если второе число в `MemUsage` совпало с потолком:
+
+```bash
+docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}' | grep smarttransit
+```
+
+Ожидание: tiles около 1 ГБ, osrm и worker 768 МБ, postgres и backend 512 МБ, redis и свой caddy 128 МБ. Откат потолка — убрать `mem_limit` у сервиса и снова `up -d --no-deps` только его.
+
+Соседей, если их останавливали ради RAM, возвращают сразу. Имя с `caddy` скрипт не останавливает. После `pause` оно должно остаться в `docker ps`:
+
+```bash
+sh infra/deploy/neighbors.sh pause
+docker ps --format '{{.Names}} {{.Status}}' | grep -i caddy
+curl -fsS http://127.0.0.1:8096/health
+sh infra/deploy/neighbors.sh resume
+```
+
+### Применить вторую копию API
+
+Только после того, как `update.sh` собрал образ `smarttransit-backend`. Caddy не меняют.
+
+```bash
+cd /opt/smarttransit
+sh infra/deploy/replica.sh start
+sh infra/deploy/replica.sh check
+docker ps --filter name=smarttransit-backend-2 --format '{{.Names}} {{.Status}} {{.Ports}}'
+curl -fsS http://127.0.0.1:8097/health
+curl -fsS --max-time 8 http://127.0.0.1:8097/api/v1/vehicles
+curl -sS -D - -o /dev/null --max-time 5 \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  http://127.0.0.1:8097/ws/vehicles
+```
+
+В `/health` поля `role` равно `api` и `ingest` равно `false`. Список машин читается с того же Redis, что и порт 8096. У сокета в ответе есть `101 Switching Protocols`. Остановка, трафик на 8096 не меняется:
+
+```bash
+sh infra/deploy/replica.sh stop
+```
+
+### SSH: проверить и, отдельно, применить
+
+Проверка без записей на диск:
+
+```bash
+sudo sh /opt/smarttransit/infra/security/harden-ssh.sh
+```
+
+`--apply` запускают только из сессии, которую не закрывают, и только когда другое окно уже вошло ключом без пароля. Команда и откат, если новое окно не входит, — в разделе «Доступ по SSH-ключу» ниже. Этот скрипт не часть обновления фида.
+
+### Проверить SmartTransit после пересоздания
+
+```bash
+curl -fsS http://127.0.0.1:8096/health
+curl -fsS http://127.0.0.1:8096/api/v1/feed/status
+curl -fsS http://127.0.0.1:8096/api/v1/schedule/status
+curl -fsS http://127.0.0.1:8096/api/v1/map/status
+curl -fsS -o /dev/null -D - http://127.0.0.1:8096/api/v1/tiles/13/4786/2381.png
+docker compose -f docker-compose.prod.yml logs --tail=80 backend worker
+```
+
+`/health` обязан ответить 200. У карты `tiles.state` и `osrm.state` смотрят отдельно: `down` деплой не откатывает. У тайла в заголовках `content-type: image/png`. В логе worker после рестарта Redis допустима одна пауза опроса, затем снова свежие машины.
 
 ## Работа на VPS с другими проектами
 

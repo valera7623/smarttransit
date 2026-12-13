@@ -105,7 +105,7 @@ sh infra/deploy/replica.sh logs
 sh infra/deploy/replica.sh stop
 ```
 
-`check` смотрит `/health`, `/api/v1/feed/status` и число машин в `/api/v1/vehicles`. В логе должна быть строка `reads Redis only` и не должно быть `feed poll` или `schedule import`. Сокет второй копии: `ws://127.0.0.1:8097/ws/vehicles`. Остановка не трогает 8096.
+`check` смотрит `/health`, `/api/v1/feed/status` и число машин в `/api/v1/vehicles`. В логе нужна строка `reads Redis only`. Слова `feed poll` и `schedule import` внутри фразы `stay on the worker` ошибкой не считаются. Ошибкой считается запуск опроса или импорта. Сокет второй копии: `ws://127.0.0.1:8097/ws/vehicles`. Остановка не трогает 8096.
 
 После `update.sh` образ меняется, а уже запущенная реплика остаётся на старом. Её пересоздают отдельно, когда она нужна:
 

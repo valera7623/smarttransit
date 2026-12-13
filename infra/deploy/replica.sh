@@ -40,11 +40,23 @@ body = json.load(sys.stdin)
 rows = body.get("vehicles") or []
 print(len(rows), "машин в снимке Redis")
 '
-    echo "В логе ищем только чтение. Строки feed poll и schedule import значат, что роль не та."
+    echo "В логе ищем только чтение. Запуск опроса или импорта значит, что роль не та."
     $compose logs --tail=200 backend-2 | python3 -c '
 import sys
 text = sys.stdin.read()
-bad = [line for line in text.splitlines() if "feed poll" in line or "schedule import" in line or "ready: live feed" in line]
+# Фраза «stay on the worker» сама содержит слова feed poll и schedule import.
+needles = (
+    "feed poll skipped",
+    "spb feed started",
+    "ready: live feed",
+    "schedule import started",
+    "schedule import skipped",
+    "schedule import failed",
+)
+bad = [
+    line for line in text.splitlines()
+    if "stay on the worker" not in line and any(needle in line for needle in needles)
+]
 if bad:
     print("\n".join(bad))
     raise SystemExit("реплика пишет фид или расписание")
