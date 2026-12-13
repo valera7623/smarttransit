@@ -14,7 +14,7 @@ from app.core.db import engine, wait_for_db
 from app.services.accounts import ensure_account_tables
 from app.services.catalog import load_graph
 from app.services.cities import primary_city, snapshot_key, updates_channel
-from app.services.live import load_snapshot, runs_ingest
+from app.services.live import load_snapshot, runs_ingest, startup_duties
 from app.services.demo_city import DEMO_GRAPH
 from app.services.gtfs_import import (
     download_gtfs,
@@ -71,8 +71,10 @@ async def lifespan(app: FastAPI):
     await wait_for_db()
     await ensure_gtfs_columns()
     await ensure_account_tables()
-    if settings.feed_source == "spb":
+    if settings.feed_source == "spb" and not settings.skip_catalog_import:
         await _import_spb_catalog()
+    elif settings.skip_catalog_import:
+        log.info("catalog import skipped; this replica only reads Postgres")
     graph = await _load_graph()
     app.state.network = build_network(graph)
     app.state.graph = graph
@@ -92,10 +94,11 @@ async def lifespan(app: FastAPI):
     if settings.feed_source == "spb":
         app.state.graphs["moscow"] = DEMO_GRAPH
         app.state.networks["moscow"] = build_network(DEMO_GRAPH)
-    ingest = runs_ingest(settings.app_role)
-    log.info("role=%s ingest=%s", settings.app_role, ingest)
+    duties = startup_duties(settings.app_role)
+    ingest = duties["ingest"]
+    log.info("role=%s ingest=%s schedule=%s", settings.app_role, ingest, duties["schedule"])
     if not ingest:
-        log.info("api replica does not poll the feed; it reads Redis")
+        log.info("api replica reads Redis only; feed poll and schedule import stay on the worker")
     elif settings.feed_source == "spb":
         client = SpbClient(settings.spb_rt_base, settings.feed_bbox_list)
         feed = SpbFeed(graph, redis, client, settings.feed_poll_seconds)
@@ -185,6 +188,7 @@ async def health(request: Request) -> dict:
     return {
         "status": "ok" if redis_ok else "degraded",
         "role": settings.app_role,
+        "ingest": runs_ingest(settings.app_role),
         "redis": redis_ok,
         "feed": feed,
     }

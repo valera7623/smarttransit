@@ -59,29 +59,49 @@ curl -fsS https://agentbi.online/health
 
 ## Вторая копия API
 
-Файл `docker-compose.replica.yml` не входит в `update.sh`. В нём сервис `backend-2`, роль `api`, порт хоста `8097`. Опрос фида он не включает.
+Реплика не входит в `update.sh` и не стартует от обычного `up -d`: у сервиса `backend-2` профиль `replica`. Контейнер `smarttransit-backend-2`, порт `8097`, тот же образ `smarttransit-backend`. Роль `api`. Каталог она не качает (`SKIP_CATALOG_IMPORT=true`). Postgres и Redis — сервисы основного файла, поэтому оба `-f` обязательны. `--no-deps` в скрипте не даёт пересоздать базу.
+
+На сервере, когда первая копия уже отвечает:
 
 ```bash
 cd /opt/smarttransit
-docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml up -d --no-deps backend-2
-curl -fsS http://127.0.0.1:8097/health
+sh infra/deploy/replica.sh start
+sh infra/deploy/replica.sh check
 ```
 
-В JSON поле `role` равно `api`. Если там `worker` или `all`, реплику останавливают: второй опросчик не нужен.
+`check` проходит, если `/health` говорит `role=api` и `ingest` не `true`, фид и список машин читаются, а в логе нет `feed poll`, `schedule import` и `ready: live feed`. Нормальная строка лога: `reads Redis only`.
 
-Общий Caddy, который слушает 80 и 443, после успешного health на 8097 может делить трафик. В блоке `agentbi.online` одна строка меняется на две цели:
-
-```
-reverse_proxy 172.19.0.1:8096 172.19.0.1:8097
-```
-
-Шлюз сети уточняют командой `docker network inspect gameforge_gamedev`. Перечитать конфиг: `docker exec gameforge-caddy-1 caddy reload --config /etc/caddy/Caddyfile`. Вернуть один адрес — убрать `8097` и снова reload. Чужой Caddyfile через `caddy fmt --overwrite` не переписывают.
-
-Убрать реплику:
+Дальше руками:
 
 ```bash
-docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml stop backend-2
+curl -fsS http://127.0.0.1:8097/health
+curl -fsS http://127.0.0.1:8097/api/v1/feed/status
+curl -fsS http://127.0.0.1:8096/api/v1/feed/status
+curl -fsS --max-time 8 http://127.0.0.1:8097/api/v1/vehicles
+sh infra/deploy/replica.sh logs
 ```
+
+Число машин и уровень фида на 8096 и 8097 должны совпадать: оба читают один снимок Redis. Сокет `ws://127.0.0.1:8097/ws/vehicles` сразу присылает этот снимок, дальше — публикации worker в канал `vehicles:updates`.
+
+Логи, остановка и повторный запуск после обновления образа:
+
+```bash
+sh infra/deploy/replica.sh logs
+sh infra/deploy/replica.sh stop
+sh infra/deploy/replica.sh start
+```
+
+`stop` гасит только `backend-2`. Первая копия, worker, Postgres и Redis остаются.
+
+Общий Caddy, который слушает 80 и 443, пока не трогают. Пример блока — `infra/caddy/agentbi-replica.caddy`. Шлюз сети: `docker network inspect gameforge_gamedev` (сейчас `172.19.0.1`).
+
+1. Дождаться `check`.
+2. В блоке `agentbi.online` заменить одну цель на две с `lb_policy first`: новые запросы идут на 8096. На 8097 Caddy переключается, когда `/health` первой копии не проходит (опрос каждые 10 с, снятие после 20 с неудач).
+3. `docker exec gameforge-caddy-1 caddy reload --config /etc/caddy/Caddyfile`. Текущие соединения reload не рвёт.
+4. Когда запас уже пожит, ту же политику меняют на `round_robin` и снова reload. Липкая сессия не нужна: сокет остаётся на той копии, которая приняла Upgrade, а снимок обе берут из Redis.
+5. Откат: вернуть `reverse_proxy 172.19.0.1:8096`, reload, затем `sh infra/deploy/replica.sh stop`.
+
+`caddy fmt --overwrite` для общего Caddyfile не используют. Свой `infra/caddy/Caddyfile` проекта по-прежнему смотрит на `backend:8000` и наружу 80/443 не публикует.
 
 ## Первый запуск
 

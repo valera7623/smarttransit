@@ -23,6 +23,15 @@ def runs_ingest(role: str) -> bool:
     return role in ("all", "worker")
 
 
+def startup_duties(role: str) -> dict[str, bool]:
+    """Что этот процесс пишет сам. Реплика api только читает Redis и Postgres.
+
+    Импорт расписания сидит в той же ветке, что и опрос фида: у api его нет.
+    """
+    ingest = runs_ingest(role)
+    return {"ingest": ingest, "schedule": ingest}
+
+
 def outage_overlay(lag_seconds: float, message: str | None) -> tuple[bool, str | None]:
     """Долгая тишина снимка важнее свежести отдельных машин."""
     if lag_seconds >= LOST_LAG_S:

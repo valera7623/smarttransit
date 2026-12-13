@@ -1,14 +1,17 @@
-# Вторая копия API. Обычный update.sh её не поднимает и не пересоздаёт.
+# Вторая копия API. Обычный update.sh этот файл не подключает.
+# Профиль replica: `up -d` без имени сервиса её не поднимает.
 #
-# Запуск, когда основная копия уже работает:
-#   docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml up -d --no-deps backend-2
-# Остановка, трафик при этом остаётся на 8096:
-#   docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml stop backend-2
+# Тот же образ, что у backend, поэтому отдельная сборка не стартует.
+# Перед первым запуском образ уже должен быть: его собирает update.sh.
+# SKIP_CATALOG_IMPORT не даёт второй копии качать GTFS. Опрос фида и
+# импорт расписания выключены ролью api, это не переменная.
 #
-# APP_ROLE=api: опрос портала не стартует. Worker по-прежнему один.
+# Запуск и проверки: sh infra/deploy/replica.sh start|check|logs|stop
 services:
   backend-2:
-    build: ./backend
+    profiles: ["replica"]
+    image: smarttransit-backend
+    container_name: smarttransit-backend-2
     environment:
       DATABASE_URL: postgresql+asyncpg://smarttransit:${POSTGRES_PASSWORD:-smarttransit}@postgres:5432/smarttransit
       REDIS_URL: redis://smarttransit-redis:6379/0
@@ -17,6 +20,7 @@ services:
       GTFS_CACHE_PATH: /var/cache/gtfs/spb.zip
       LOG_FORMAT: json
       APP_ROLE: api
+      SKIP_CATALOG_IMPORT: "true"
       OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
       TILE_INTERNAL_URL: ${TILE_INTERNAL_URL:-http://tiles:8080}
       TILE_RASTER_PATH: "/styles/basic-preview/{z}/{x}/{y}.png"
@@ -44,7 +48,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+          "import json,urllib.request; body=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)); raise SystemExit(0 if body.get('role')=='api' and body.get('ingest') is not True else 1)",
         ]
       interval: 15s
       timeout: 5s

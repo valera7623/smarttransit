@@ -1,0 +1,35 @@
+# Пример для общего Caddy, который уже слушает 80 и 443.
+# Этот файл проектный Caddy не монтирует. В живой Caddyfile его не вставляют,
+# пока `sh infra/deploy/replica.sh check` не прошёл.
+#
+# Шлюз сети gameforge_gamedev сверяют: docker network inspect gameforge_gamedev
+# Сейчас это 172.19.0.1. Внутрь контейнера backend:8000 общий Caddy не видит.
+#
+# Сначала запас: весь трафик на 8096, 8097 берёт только если первая копия больна.
+# health_uri не входит в /health Docker и не перезапускает контейнеры.
+#
+#	reverse_proxy 172.19.0.1:8096 172.19.0.1:8097 {
+#		lb_policy first
+#		health_uri /health
+#		health_interval 10s
+#		health_timeout 3s
+#		fail_duration 20s
+#	}
+#
+# Когда запас проверен, ту же строку меняют на балансировку.
+# Сокет /ws/vehicles Caddy ведёт на ту копию, которая приняла Upgrade.
+# Обе копии подписаны на Redis, поэтому клиенту не нужна липкая сессия.
+#
+#	reverse_proxy 172.19.0.1:8096 172.19.0.1:8097 {
+#		lb_policy round_robin
+#		health_uri /health
+#		health_interval 10s
+#		health_timeout 3s
+#		fail_duration 20s
+#	}
+#
+# Применить, не обрывая текущие соединения:
+#   docker exec gameforge-caddy-1 caddy reload --config /etc/caddy/Caddyfile
+# Откат: вернуть одну цель `reverse_proxy 172.19.0.1:8096` и снова reload.
+# caddy fmt --overwrite для этого общего файла не используют.
+# Остановка реплики: sh infra/deploy/replica.sh stop

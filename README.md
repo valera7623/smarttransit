@@ -95,27 +95,26 @@ curl -s -H "X-Device-Id: 550e8400-e29b-41d4-a716-446655440000" http://localhost:
 
 `APP_ROLE=all` — как раньше, один процесс. В `docker-compose.prod.yml` роль разделена: `worker` опрашивает фид, `backend` отвечает на HTTP и WebSocket.
 
-Вторая копия API описана в `docker-compose.replica.yml`. Роль там только `api`: опрос портала не стартует, worker остаётся один. Обычный `infra/deploy/update.sh` этот файл не подключает, поэтому реплика сама не поднимается.
+Вторая копия API — сервис `backend-2` в `docker-compose.replica.yml`. У него профиль `replica`, поэтому обычный `up -d` и `infra/deploy/update.sh` его не поднимают. Образ тот же, что у первой копии (`smarttransit-backend`), контейнер `smarttransit-backend-2`, порт хоста `8097`. Роль `api`: опрос портала и импорт расписания не стартуют, в `/health` поле `ingest` равно `false`. `SKIP_CATALOG_IMPORT=true` не даёт второй копии качать GTFS. Postgres и Redis те же, что у основного стека.
 
 ```bash
 cd /opt/smarttransit
-docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml up -d --no-deps backend-2
-curl -fsS http://127.0.0.1:8097/health
+sh infra/deploy/replica.sh start
+sh infra/deploy/replica.sh check
+sh infra/deploy/replica.sh logs
+sh infra/deploy/replica.sh stop
 ```
 
-В ответе health поле `role` должно быть `api`. Остановка, трафик остаётся на порту 8096:
+`check` смотрит `/health`, `/api/v1/feed/status` и число машин в `/api/v1/vehicles`. В логе должна быть строка `reads Redis only` и не должно быть `feed poll` или `schedule import`. Сокет второй копии: `ws://127.0.0.1:8097/ws/vehicles`. Остановка не трогает 8096.
+
+После `update.sh` образ меняется, а уже запущенная реплика остаётся на старом. Её пересоздают отдельно, когда она нужна:
 
 ```bash
-docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml stop backend-2
+sh infra/deploy/replica.sh stop
+sh infra/deploy/replica.sh start
 ```
 
-Порты 80 и 443 на этом VPS держит общий Caddy, не контейнер проекта. Когда реплика уже отвечает на 8097, в блок `agentbi.online` того Caddy добавляют второй адрес. Пока строка одна, весь трафик идёт на первую копию.
-
-```
-reverse_proxy 172.19.0.1:8096 172.19.0.1:8097
-```
-
-Адрес шлюза сети `gameforge_gamedev` нужно сверить (`docker network inspect`), сейчас это `172.19.0.1`. После правки: `docker exec gameforge-caddy-1 caddy reload --config /etc/caddy/Caddyfile`. Чтобы вернуть как было, второй адрес убирают и снова делают reload. `caddy fmt --overwrite` для этого общего файла не используют.
+Порты 80 и 443 держит общий Caddy, не контейнер проекта. Пока в нём одна цель, весь трафик идёт на 8096. Пример запаса и балансировки, который в живой файл не подставляют до успешного `check`, лежит в `infra/caddy/agentbi-replica.caddy`. Сначала политика `first`: 8097 получает запросы только если 8096 не отвечает на `/health`. Потом, если запас уже проверен, `round_robin`. Перечитать без обрыва текущих соединений: `docker exec gameforge-caddy-1 caddy reload --config /etc/caddy/Caddyfile`. Откат — снова одна цель `172.19.0.1:8096` и reload. `caddy fmt --overwrite` для общего файла не используют.
 
 Проверка после выкладки, на сервере:
 

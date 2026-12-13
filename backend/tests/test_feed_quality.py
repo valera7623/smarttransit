@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from app.schemas.dto import ArrivalOut
 from app.services.cities import MOSCOW, SPB, source_payload
 from app.services.feed_quality import alert_events, disappearance_notice, feed_alert_message, feed_is_degraded, measure_feed
-from app.services.live import claim_feed_leader, outage_overlay, runs_ingest
+from app.services.live import claim_feed_leader, outage_overlay, runs_ingest, startup_duties
 from app.services.schedule import (
     blend_arrivals,
     next_departures,
@@ -54,6 +54,11 @@ def test_roles_keep_a_single_feed_poller() -> None:
     assert runs_ingest("all")
     assert runs_ingest("worker")
     assert not runs_ingest("api")
+    assert not runs_ingest("replica")
+    api = startup_duties("api")
+    assert api == {"ingest": False, "schedule": False}
+    assert startup_duties("worker") == {"ingest": True, "schedule": True}
+    assert startup_duties("all")["schedule"] is True
 
 
 def test_long_silence_switches_to_the_timetable_message() -> None:

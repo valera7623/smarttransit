@@ -3,6 +3,8 @@
 # Сначала собираются образы, затем пересоздаётся API. Короткий обрыв —
 # только на замене контейнера backend. Caddy, Postgres и Redis не гасятся.
 # Вторая реплика backend-2 этим скриптом не поднимается.
+# Если она уже была запущена, после этого скрипта её пересоздают отдельно:
+# sh infra/deploy/replica.sh stop && sh infra/deploy/replica.sh start
 set -eu
 cd /opt/smarttransit
 git pull --ff-only

@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     # all — один процесс и API, и опрос фида. api — только HTTP/WebSocket.
     # worker — только опрос портала и публикация в Redis.
     app_role: str = "all"
+    # Вторая копия API ставит true: каталог уже загрузил первый процесс.
+    skip_catalog_import: bool = False
     # Пустой URL не шлёт алерты наружу, только пишет их в лог.
     alert_webhook_url: str = ""
     alert_min_seconds: int = 300
