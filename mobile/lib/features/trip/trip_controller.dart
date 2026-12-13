@@ -168,7 +168,12 @@ class TripController extends ChangeNotifier {
   void _syncLiveActivity() {
     if (!riding) return;
     final title = warning ?? leg?.instruction ?? 'Я в пути';
-    final detail = distanceM == null ? 'Следим за поездкой' : 'До конца участка ${distanceM!.round()} м';
+    final straight = leg?.mode == 'walk' && leg?.approximate == true;
+    final detail = distanceM == null
+        ? 'Следим за поездкой'
+        : straight
+            ? 'По прямой, примерно ${distanceM!.round()} м'
+            : 'До конца участка ${distanceM!.round()} м';
     unawaited(TripLiveActivity.show(title: title, detail: detail));
   }
 

@@ -103,6 +103,7 @@ class MapFilterBar extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 4),
                 child: InputChip(
                   label: Text(routeLabel!),
+                  deleteButtonTooltipMessage: 'Сбросить маршрут',
                   onDeleted: onClearRoute,
                 ),
               ),

@@ -58,6 +58,23 @@ class TripLeg {
   }
 }
 
+/// Метры пешего участка. Километры — с одной цифрой после запятой.
+String formatWalkDistance(int meters) {
+  if (meters >= 10000) return '${(meters / 1000).round()} км';
+  if (meters >= 1000) {
+    final km = (meters / 100).round() / 10;
+    return '${km.toStringAsFixed(1).replaceAll('.', ',')} км';
+  }
+  return '$meters м';
+}
+
+/// Подпись участка. Прямая линия явно называется прямой и несёт расстояние.
+String legCaption(TripLeg leg) {
+  if (leg.mode != 'walk' || !leg.approximate) return leg.instruction;
+  if (leg.distanceM <= 0) return '${leg.instruction} · по прямой';
+  return '${leg.instruction} · примерно ${formatWalkDistance(leg.distanceM)} по прямой';
+}
+
 class Itinerary {
   const Itinerary({
     required this.durationSeconds,

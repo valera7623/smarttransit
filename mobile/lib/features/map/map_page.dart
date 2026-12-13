@@ -45,7 +45,11 @@ class _MapPageState extends State<MapPage> {
   Set<String> _types = {...defaultTransportTypes};
   int? _routeId;
   String? _routeType;
+  String? _routeShortName;
   String? _routeLabel;
+  StoredRouteFilter? _pendingRoute;
+  bool _routeRestored = false;
+  StopsController? _stops;
   bool _missingRoute = false;
   String _queryText = '';
   bool _filtersOpen = false;
@@ -61,13 +65,62 @@ class _MapPageState extends State<MapPage> {
       stops.loadRoutes();
       stops.loadNearby(_demo);
     });
-    unawaited(_loadTypes());
+    unawaited(_loadFilters());
   }
 
-  Future<void> _loadTypes() async {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final stops = context.read<StopsController>();
+    if (identical(_stops, stops)) return;
+    _stops?.removeListener(_onRoutes);
+    _stops = stops;
+    _stops!.addListener(_onRoutes);
+  }
+
+  Future<void> _loadFilters() async {
     final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
+    if (!mounted || _routeRestored) return;
     setState(() => _types = typesFromStored(prefs.getStringList(transportTypesKey)));
+    _pendingRoute = StoredRouteFilter.decode(prefs.getString(routeFilterKey));
+    _applyStoredRoute(context.read<StopsController>().routes);
+  }
+
+  void _onRoutes() {
+    final routes = _stops?.routes ?? const <TransitRoute>[];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _applyStoredRoute(routes);
+    });
+  }
+
+  /// Каталог ещё пуст — ждём. Маршрута нет — забываем сохранённый фильтр.
+  void _applyStoredRoute(List<TransitRoute> routes) {
+    if (_routeRestored || _pendingRoute == null || routes.isEmpty) return;
+    final match = restoreRoute(routes, _pendingRoute);
+    _routeRestored = true;
+    if (match == null || !routeFitsTypes(match.transportType, _types)) {
+      _pendingRoute = null;
+      setState(() {
+        _routeId = null;
+        _routeType = null;
+        _routeShortName = null;
+        _routeLabel = null;
+      });
+      unawaited(_saveRoute());
+      return;
+    }
+    setState(() => _remember(match));
+    if (match.id != _pendingRoute!.id) unawaited(_saveRoute());
+  }
+
+  void _remember(TransitRoute route) {
+    _routeId = route.id;
+    _routeType = route.transportType;
+    _routeShortName = route.shortName;
+    _routeLabel = '${transportLabel(route.transportType)} ${route.shortName}';
+    _missingRoute = false;
+    _queryText = '';
   }
 
   Future<void> _saveTypes() async {
@@ -75,8 +128,24 @@ class _MapPageState extends State<MapPage> {
     await prefs.setStringList(transportTypesKey, _types.toList());
   }
 
+  Future<void> _saveRoute() async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = _routeId;
+    final type = _routeType;
+    final name = _routeShortName;
+    if (id == null || type == null || name == null || name.isEmpty) {
+      await prefs.remove(routeFilterKey);
+      return;
+    }
+    await prefs.setString(
+      routeFilterKey,
+      StoredRouteFilter(id: id, shortName: name, transportType: type).encode(),
+    );
+  }
+
   @override
   void dispose() {
+    _stops?.removeListener(_onRoutes);
     _debounce?.cancel();
     _query.dispose();
     _mapController.dispose();
@@ -96,10 +165,13 @@ class _MapPageState extends State<MapPage> {
       if (dropped) {
         _routeId = null;
         _routeType = null;
+        _routeShortName = null;
         _routeLabel = null;
+        _pendingRoute = null;
       }
     });
     unawaited(_saveTypes());
+    if (dropped) unawaited(_saveRoute());
     if (dropped && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Маршрут сброшен, он не относится к выбранным видам')),
@@ -108,14 +180,15 @@ class _MapPageState extends State<MapPage> {
   }
 
   void _pickRoute(TransitRoute route) {
-    setState(() {
-      _routeId = route.id;
-      _routeType = route.transportType;
-      _routeLabel = '${transportLabel(route.transportType)} ${route.shortName}';
-      _missingRoute = false;
-      _queryText = '';
-    });
+    _routeRestored = true;
+    _pendingRoute = StoredRouteFilter(
+      id: route.id,
+      shortName: route.shortName,
+      transportType: route.transportType,
+    );
+    setState(() => _remember(route));
     _query.clear();
+    unawaited(_saveRoute());
   }
 
   void _submitQuery(List<TransitRoute> routes) {
@@ -130,25 +203,33 @@ class _MapPageState extends State<MapPage> {
   }
 
   void _clearRoute() {
+    _routeRestored = true;
+    _pendingRoute = null;
     setState(() {
       _routeId = null;
       _routeType = null;
+      _routeShortName = null;
       _routeLabel = null;
       _missingRoute = false;
     });
+    unawaited(_saveRoute());
   }
 
   void _resetFilters() {
+    _routeRestored = true;
+    _pendingRoute = null;
     setState(() {
       _types = {...defaultTransportTypes};
       _routeId = null;
       _routeType = null;
+      _routeShortName = null;
       _routeLabel = null;
       _missingRoute = false;
       _queryText = '';
     });
     _query.clear();
     unawaited(_saveTypes());
+    unawaited(_saveRoute());
   }
 
   void _noteTileError(int x, int y, int z) {
@@ -279,6 +360,17 @@ class _MapPageState extends State<MapPage> {
                       active: _types.length != defaultTransportTypes.length || _routeId != null,
                       onPressed: () => setState(() => _filtersOpen = !_filtersOpen),
                     ),
+                    if (!_filtersOpen && _routeLabel != null) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: InputChip(
+                          label: Text(_routeLabel!),
+                          deleteButtonTooltipMessage: 'Сбросить маршрут',
+                          onDeleted: _clearRoute,
+                        ),
+                      ),
+                    ],
                     if (_filtersOpen) ...[
                       const SizedBox(height: 8),
                       _FilterPanel(
@@ -307,6 +399,7 @@ class _MapPageState extends State<MapPage> {
                             _FilterEmpty(
                               types: _types,
                               routeFilter: _routeId,
+                              onClearRoute: _clearRoute,
                               onReset: _resetFilters,
                             ),
                           ],
@@ -550,8 +643,12 @@ class _TripLines extends StatelessWidget {
           if (leg.mode == 'walk' && leg.path.length >= 2)
             Polyline(
               points: [for (final point in leg.path) LatLng(point.lat, point.lon)],
-              color: const Color(0xFF152033),
-              strokeWidth: 5,
+              // Прямая — пунктир. Линия по улицам остаётся сплошной.
+              color: leg.approximate ? const Color(0xFF8B93A1) : const Color(0xFF152033),
+              strokeWidth: leg.approximate ? 4 : 5,
+              pattern: leg.approximate
+                  ? StrokePattern.dashed(segments: [12, 8])
+                  : StrokePattern.solid(),
             ),
       ],
     );
@@ -763,10 +860,16 @@ class _ShapeNote extends StatelessWidget {
 }
 
 class _FilterEmpty extends StatelessWidget {
-  const _FilterEmpty({required this.types, required this.routeFilter, required this.onReset});
+  const _FilterEmpty({
+    required this.types,
+    required this.routeFilter,
+    required this.onClearRoute,
+    required this.onReset,
+  });
 
   final Set<String> types;
   final int? routeFilter;
+  final VoidCallback onClearRoute;
   final VoidCallback onReset;
 
   @override
@@ -787,11 +890,18 @@ class _FilterEmpty extends StatelessWidget {
     if (shown > 0) return const SizedBox.shrink();
     final starting = realtime.link == LinkStatus.reconnecting && realtime.vehicles.isEmpty;
     if (starting) return const SizedBox.shrink();
-    final narrowed = types.length != defaultTransportTypes.length || routeFilter != null;
+    final typesNarrowed = types.length != defaultTransportTypes.length;
     if (routeFilter != null) {
-      return _EmptyNote(text: 'Машины на маршруте сейчас не в сети', onReset: onReset);
+      return _EmptyNote(
+        text: 'На выбранном маршруте сейчас нет машин',
+        action: 'Сбросить маршрут',
+        onReset: onClearRoute,
+      );
     }
-    if (narrowed) {
+    if (types.isEmpty) {
+      return _EmptyNote(text: 'Все виды транспорта выключены', onReset: onReset);
+    }
+    if (typesNarrowed) {
       return _EmptyNote(text: 'Нет машин выбранного вида', onReset: onReset);
     }
     if (realtime.vehicles.isEmpty) return const _QuietMap();
@@ -800,9 +910,10 @@ class _FilterEmpty extends StatelessWidget {
 }
 
 class _EmptyNote extends StatelessWidget {
-  const _EmptyNote({required this.text, required this.onReset});
+  const _EmptyNote({required this.text, required this.onReset, this.action = 'Сбросить фильтр'});
 
   final String text;
+  final String action;
   final VoidCallback onReset;
 
   @override
@@ -819,7 +930,7 @@ class _EmptyNote extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(text, style: TextStyle(color: palette.ink, fontWeight: FontWeight.w600)),
-              TextButton(onPressed: onReset, child: const Text('Сбросить фильтр')),
+              TextButton(onPressed: onReset, child: Text(action)),
             ],
           ),
         ),

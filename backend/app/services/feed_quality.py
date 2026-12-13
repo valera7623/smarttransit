@@ -84,6 +84,27 @@ def alert_events(previous: FeedStatusOut | None, current: FeedStatusOut) -> list
     return events
 
 
+def feed_alert_message(events: list[str], status: FeedStatusOut) -> str:
+    """Одна строка для лога: переход, размер парка, возраст и уровень."""
+    if status.age_mean_seconds is None:
+        age = "нет данных"
+    else:
+        age = f"{status.age_mean_seconds:g} с"
+    body = (
+        f"{status.vehicles_online} из {status.vehicles_total} машин, "
+        f"средний возраст {age}, уровень {status.level}, "
+        f"маршрутов на линии {status.routes_live_percent}%"
+    )
+    notes = [note for note in (status.message, status.notice) if note]
+    if notes:
+        body = f"{body}. {'; '.join(notes)}"
+    if "feed_recovered" in events and "feed_degraded" not in events:
+        return f"feed recovered: {body}"
+    if "feed_degraded" in events:
+        return f"feed degraded: {body}"
+    return f"feed alert {','.join(events)}: {body}"
+
+
 def log_feed_quality(status: FeedStatusOut) -> None:
     payload = {
         "event": "feed_quality",

@@ -33,5 +33,31 @@ void main() {
     expect(trip.legs.single.routeId, 1);
     expect(trip.legs.single.approximate, isFalse);
     expect(trip.legs.single.path, hasLength(2));
+    expect(legCaption(trip.legs.single), 'Автобус 12 до Гаммы');
+  });
+
+  test('прямая пешая линия подписывается расстоянием', () {
+    const straight = TripLeg(
+      mode: 'walk',
+      durationSeconds: 180,
+      distanceM: 240,
+      instruction: 'Пешком 3 мин до Невского',
+      routeShortName: null,
+      toStopName: 'Невский',
+      path: [],
+    );
+    const alongStreets = TripLeg(
+      mode: 'walk',
+      durationSeconds: 240,
+      distanceM: 310,
+      instruction: 'Пешком 4 мин до Невского',
+      routeShortName: null,
+      toStopName: 'Невский',
+      path: [],
+      approximate: false,
+    );
+    expect(legCaption(straight), 'Пешком 3 мин до Невского · примерно 240 м по прямой');
+    expect(formatWalkDistance(1250), '1,3 км');
+    expect(legCaption(alongStreets), 'Пешком 4 мин до Невского');
   });
 }

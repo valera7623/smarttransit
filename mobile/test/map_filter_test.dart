@@ -99,6 +99,30 @@ void main() {
     expect(routeFitsTypes('tram', {'bus'}), isFalse);
   });
 
+  test('сохранённый маршрут находится по id, а пропавший сбрасывается', () {
+    final routes = [
+      _route(3, '7', 'tram'),
+      _route(8, '7', 'bus'),
+    ];
+    const stored = StoredRouteFilter(id: 3, shortName: '7', transportType: 'tram');
+    expect(stored.encode(), '3\ttram\t7');
+    expect(StoredRouteFilter.decode(stored.encode())?.id, 3);
+    expect(StoredRouteFilter.decode(''), isNull);
+    expect(StoredRouteFilter.decode('нет'), isNull);
+    expect(restoreRoute(routes, stored)?.id, 3);
+    expect(restoreRoute(routes, const StoredRouteFilter(id: 99, shortName: '7', transportType: 'tram'))?.id, 3);
+    expect(restoreRoute(routes, const StoredRouteFilter(id: 99, shortName: '7', transportType: 'bus'))?.id, 8);
+    expect(restoreRoute(routes, const StoredRouteFilter(id: 99, shortName: '15', transportType: 'tram')), isNull);
+    expect(
+      restoreRoute(
+        [_route(3, '7', 'tram'), _route(4, '7', 'tram')],
+        const StoredRouteFilter(id: 99, shortName: '7', transportType: 'tram'),
+      ),
+      isNull,
+    );
+    expect(restoreRoute(const [], stored), isNull);
+  });
+
   test('длинная прямая упрощается, излом остаётся', () {
     final straight = [
       for (var i = 0; i < 400; i++) [59.9, 30.0 + i * 0.0001],

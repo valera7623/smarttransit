@@ -281,6 +281,12 @@ class _AlertSettingsState extends State<_AlertSettings> {
   }
 }
 
+IconData _legIcon(TripLeg leg) {
+  if (leg.mode != 'walk') return Icons.directions_transit;
+  if (leg.approximate) return Icons.show_chart;
+  return Icons.directions_walk;
+}
+
 class _PlanCard extends StatelessWidget {
   const _PlanCard({required this.plan, required this.origin, required this.destination});
 
@@ -314,14 +320,36 @@ class _PlanCard extends StatelessWidget {
             for (final leg in plan.legs)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(leg.instruction, style: TextStyle(color: context.transit.muted)),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      _legIcon(leg),
+                      size: 16,
+                      color: leg.mode == 'walk' && leg.approximate ? context.transit.warning : context.transit.muted,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(legCaption(leg), style: TextStyle(color: context.transit.muted)),
+                    ),
+                  ],
+                ),
               ),
             if (plan.legs.any((leg) => leg.mode == 'walk' && leg.approximate))
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  'Пеший участок показан по прямой: сервис маршрутов не ответил.',
-                  style: TextStyle(color: context.transit.muted, fontSize: 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.more_horiz, size: 16, color: context.transit.warning),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Пунктир на карте — пеший путь по прямой. Сервис маршрутов не ответил, расстояние примерное.',
+                        style: TextStyle(color: context.transit.warning, fontSize: 12),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             Align(

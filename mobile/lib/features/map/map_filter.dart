@@ -11,6 +11,50 @@ const defaultTransportTypes = {'bus', 'trolley', 'tram'};
 
 const transportTypesKey = 'map_transport_types';
 
+/// Один ключ: id, вид и номер. Таб в номере маршрута не встречается.
+const routeFilterKey = 'map_route_filter';
+
+class StoredRouteFilter {
+  const StoredRouteFilter({
+    required this.id,
+    required this.shortName,
+    required this.transportType,
+  });
+
+  final int id;
+  final String shortName;
+  final String transportType;
+
+  String encode() => '$id\t$transportType\t$shortName';
+
+  static StoredRouteFilter? decode(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    final parts = raw.split('\t');
+    if (parts.length != 3) return null;
+    final id = int.tryParse(parts[0]);
+    final type = parts[1];
+    final name = parts[2];
+    if (id == null || name.isEmpty || !transportChoices.containsKey(type)) return null;
+    return StoredRouteFilter(id: id, shortName: name, transportType: type);
+  }
+}
+
+/// Сохранённый маршрут ищется по id, затем по номеру и виду.
+/// Несколько одноимённых или пропавший маршрут дают null: фильтр сбрасывают.
+TransitRoute? restoreRoute(List<TransitRoute> routes, StoredRouteFilter? stored) {
+  if (stored == null || routes.isEmpty) return null;
+  for (final route in routes) {
+    if (route.id == stored.id && route.transportType == stored.transportType) return route;
+  }
+  final needle = foldRouteName(stored.shortName);
+  final same = [
+    for (final route in routes)
+      if (route.transportType == stored.transportType && foldRouteName(route.shortName) == needle) route,
+  ];
+  if (same.length == 1) return same.first;
+  return null;
+}
+
 /// null в хранилище — первый запуск, все виды включены.
 /// Пустой список — пользователь выключил всё, так и оставляем.
 Set<String> typesFromStored(List<String>? raw) {

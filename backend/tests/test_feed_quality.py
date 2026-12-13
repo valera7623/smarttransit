@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 from app.schemas.dto import ArrivalOut
 from app.services.cities import MOSCOW, SPB, source_payload
-from app.services.feed_quality import alert_events, disappearance_notice, feed_is_degraded, measure_feed
+from app.services.feed_quality import alert_events, disappearance_notice, feed_alert_message, feed_is_degraded, measure_feed
 from app.services.live import claim_feed_leader, outage_overlay, runs_ingest
 from app.services.schedule import (
     blend_arrivals,
@@ -72,6 +72,15 @@ def test_alerts_fire_on_degradation_and_recovery() -> None:
     assert alert_events(healthy, healthy) == []
     assert "feed_degraded" in alert_events(healthy, silent)
     assert alert_events(silent, healthy) == ["feed_recovered"]
+    degraded = feed_alert_message(["feed_degraded"], silent)
+    assert degraded.startswith("feed degraded:")
+    assert "0 из 0 машин" in degraded
+    assert "уровень offline" in degraded
+    assert "фид молчит" in degraded
+    recovered = feed_alert_message(["feed_recovered"], healthy)
+    assert recovered.startswith("feed recovered:")
+    assert "1 из 1 машин" in recovered
+    assert "уровень fresh" in recovered
 
 
 def test_only_one_instance_owns_the_feed_lock() -> None:

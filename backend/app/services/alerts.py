@@ -10,7 +10,7 @@ import httpx
 
 from app.core.config import settings
 from app.schemas.dto import FeedStatusOut
-from app.services.feed_quality import alert_events
+from app.services.feed_quality import alert_events, feed_alert_message
 from app.services.schedule_import import ScheduleProgress, schedule_stall_reason
 
 log = logging.getLogger(__name__)
@@ -75,7 +75,12 @@ async def _deliver(events: list[str], status: FeedStatusOut) -> None:
         "message": status.message,
         "notice": status.notice,
     }
-    log.warning("feed alert %s", payload)
+    # Восстановление — отдельная строка. Повтор деградации режет observe.
+    text = feed_alert_message(events, status)
+    if "feed_recovered" in events and "feed_degraded" not in events:
+        log.info(text)
+    else:
+        log.warning(text)
     if not settings.alert_webhook_url:
         return
     try:
