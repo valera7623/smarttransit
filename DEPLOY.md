@@ -17,7 +17,7 @@ API: 127.0.0.1:8096 → контейнер backend (APP_ROLE=api)
 
 Файлы на сервере, которых нет в git: `.env`. Его нельзя затирать при обновлении.
 
-Postgres и Redis этого сервиса работают на этом VPS в России. В Redis нет почты и избранного, только снимок транспорта. Аккаунты лежат в Postgres. Резервные копии диска, если их делает панель хостера, тоже нужно оставлять в России. Уведомление РКН и перенос тайлов с пешим OSRM на этот сервер запланированы на 20 декабря 2026: [docs/legal/rkn-plan.md](docs/legal/rkn-plan.md).
+Postgres и Redis этого сервиса работают на этом VPS в России. В Redis нет почты и избранного, только снимок транспорта. Аккаунты лежат в Postgres. Резервные копии диска, если их делает панель хостера, тоже нужно оставлять в России. Тайлы и пеший OSRM уже на этом VPS. Уведомление в Роскомнадзор не подано: [docs/legal/rkn-plan.md](docs/legal/rkn-plan.md).
 
 При публичном использовании GTFS Санкт-Петербурга обязательна атрибуция источника. Формулировка: «Данные предоставлены Комитетом по транспорту Санкт-Петербурга (transport.orgp.spb.ru)». Текст отдаёт `GET /api/v1/meta`. Подробнее: [ATTRIBUTION.md](ATTRIBUTION.md).
 
@@ -34,16 +34,54 @@ sudo sh infra/deploy/update.sh
 
 Если pull ругается на локальные правки compose, их не коммитят на сервере. Смотрят `git status` и возвращают отслеживаемые файлы через `git checkout --` только те, что точно не нужны, затем pull повторяют.
 
-Проверка после обновления:
+Проверка после обновления. Её же печатает `update.sh`. Провалом считается только молчание `/health`.
 
 ```bash
 curl -fsS http://127.0.0.1:8096/health
 curl -fsS http://127.0.0.1:8096/api/v1/feed/status
+curl -fsS http://127.0.0.1:8096/api/v1/map/status
+curl -fsS http://127.0.0.1:8096/api/v1/schedule/status
 curl -fsS https://agentbi.online/health
-curl -fsS https://agentbi.online/api/v1/schedule/status
 ```
 
+Что смотреть:
+
+| Адрес | Норма | Если не норма |
+| --- | --- | --- |
+| `/health` | код 200, `status` ok, `redis` true, `role` api | Нет ответа — контейнер не поднялся. `degraded` — процесс жив, Redis не ответил |
+| `/api/v1/feed/status` | `level` fresh или delayed, машины на линии | Портал молчит. Контейнер из-за этого не перезапускать |
+| `/api/v1/map/status` | у `tiles.state` и `osrm.state` значение `ok` | `down` — сервис не ответил, `detail` говорит почему. `off` — URL не задан. Деплой из-за этого не откатывать |
+| `/api/v1/schedule/status` | `state` ready, либо loading/partial во время импорта, absent если файла ещё нет | Долгий loading смотреть в логе worker, не рестартовать API |
+
 `/health` отвечает 200, пока процесс жив, даже если портал молчит. Качество фида лежит в поле `feed` и в `/api/v1/feed/status`. Нельзя считать деградацию фида поводом перезапускать контейнер: Docker тогда будет крутить его по кругу.
+
+`map/status` у каждого из `tiles` и `osrm` отдаёт `state`, `latency_ms` (миллисекунды, либо `null` если проверка не запускалась) и `detail` (пустая строка при `ok`, иначе короткий код вроде `timeout`, `http_502`, `not_png`, `osrm_NoSegment`, `not_configured`).
+
+## Вторая копия API
+
+Файл `docker-compose.replica.yml` не входит в `update.sh`. В нём сервис `backend-2`, роль `api`, порт хоста `8097`. Опрос фида он не включает.
+
+```bash
+cd /opt/smarttransit
+docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml up -d --no-deps backend-2
+curl -fsS http://127.0.0.1:8097/health
+```
+
+В JSON поле `role` равно `api`. Если там `worker` или `all`, реплику останавливают: второй опросчик не нужен.
+
+Общий Caddy, который слушает 80 и 443, после успешного health на 8097 может делить трафик. В блоке `agentbi.online` одна строка меняется на две цели:
+
+```
+reverse_proxy 172.19.0.1:8096 172.19.0.1:8097
+```
+
+Шлюз сети уточняют командой `docker network inspect gameforge_gamedev`. Перечитать конфиг: `docker exec gameforge-caddy-1 caddy reload --config /etc/caddy/Caddyfile`. Вернуть один адрес — убрать `8097` и снова reload. Чужой Caddyfile через `caddy fmt --overwrite` не переписывают.
+
+Убрать реплику:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml stop backend-2
+```
 
 ## Первый запуск
 
@@ -101,23 +139,32 @@ journalctl -t smarttransit-feed --since "1 hour ago"
 
 Пароль root в репозиторий не записывают и в чат больше не копируют. Смена пароля — интерактивная, её делает человек на сервере: `passwd`.
 
-На своём компьютере:
+Ключ уже используется. С этой машины IPv4 часто принимает TCP и не присылает баннер SSH. Рабочий вход — IPv6 и проверка ключа хоста по старому имени:
+
+```bash
+ssh -i C:\Users\valer\.ssh\smarttransit -o IdentitiesOnly=yes -o HostKeyAlias=147.45.236.228 root@2a03:6f01:1:2::2:ce5
+```
+
+С сети, где IPv4-баннер приходит, достаточно обычного входа. Новый ключ, если его ещё нет:
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/smarttransit -C "smarttransit"
 ssh-copy-id -i ~/.ssh/smarttransit.pub root@147.45.236.228
-ssh -i ~/.ssh/smarttransit root@147.45.236.228
+ssh -i ~/.ssh/smarttransit -o IdentitiesOnly=yes root@147.45.236.228
 ```
 
-Вторую сессию открывают и убеждаются, что ключ входит, не закрывая ту, из которой ставили ключ. Только после этого на сервере:
+Дальше по порядку. Пароль не выключают, пока второй вход по ключу не доказан.
 
-```bash
-cd /opt/smarttransit
-sudo sh infra/security/harden-ssh.sh
-sudo sh infra/security/harden-ssh.sh --apply
-```
+1. Войти на сервер той сессией, которую не будут закрывать.
+2. Убедиться, что публичный ключ есть в `/root/.ssh/authorized_keys`. Каталог `.ssh` — права `700`, файл ключей — `600`. Иначе sshd ключ проигнорирует.
+3. Открыть вторую сессию тем же ключом и убедиться, что пароль не спрашивается. Первую не закрывать.
+4. На сервере посмотреть план без изменений: `sudo sh /opt/smarttransit/infra/security/harden-ssh.sh`. Скрипт сам ничего не пишет. Он откажется работать, если ключа нет или в `/etc/ssh/sshd_config` нет `Include` на `sshd_config.d`.
+5. Если Include нет, дописать в конец `sshd_config` строку `Include /etc/ssh/sshd_config.d/*.conf` и повторить шаг 4.
+6. Применить: `sudo sh /opt/smarttransit/infra/security/harden-ssh.sh --apply`. Скрипт ставит `99-smarttransit-ssh.conf`, выставляет права на `.ssh`, гоняет `sshd -t` и только потом перечитывает sshd. Если `sshd -t` не прошёл, файл возвращается и sshd не перечитывается.
+7. С третьей сессии войти по ключу. Первую закрывать только после этого.
+8. Откат, пока первая сессия жива: удалить `/etc/ssh/sshd_config.d/99-smarttransit-ssh.conf` и выполнить `systemctl reload ssh`. Пароль снова начнёт приниматься, если его не убрали из `sshd_config` другим файлом.
 
-Скрипт откажется работать, если в `/root/.ssh/authorized_keys` пусто. С `--apply` он кладёт `infra/security/99-smarttransit-ssh.conf` в `sshd_config.d`, проверяет `sshd -t` и перечитывает sshd. Парольный вход и пароль для root выключаются, вход root по ключу остаётся. Текущую сессию не закрывают, пока новая по ключу не войдёт. На Ubuntu drop-in подхватывается строкой `Include /etc/ssh/sshd_config.d/*.conf` в `sshd_config`. Если её нет, дописывают её вручную до `--apply`.
+Drop-in выключает пароль и пустые пароли, оставляет root только по ключу и ставит три попытки входа. Порт и список пользователей он не трогает.
 
 Дополнительно, без автоматизации из репозитория:
 

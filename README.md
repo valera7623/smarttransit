@@ -95,20 +95,38 @@ curl -s -H "X-Device-Id: 550e8400-e29b-41d4-a716-446655440000" http://localhost:
 
 `APP_ROLE=all` — как раньше, один процесс. В `docker-compose.prod.yml` роль разделена: `worker` опрашивает фид, `backend` отвечает на HTTP и WebSocket.
 
-Вторая копия API — ещё один сервис с той же ролью `api`, тем же `REDIS_URL` и своей публикацией порта. Второго `worker` не добавлять: ключ `feed:leader` всё равно оставит одного опросчика, но два опросчика будут спорить за него. Общий Caddy тогда указывает оба адреса. Свой файл Caddy проекта наружу 80 и 443 не публикует; правится тот Caddy, который уже слушает эти порты.
+Вторая копия API описана в `docker-compose.replica.yml`. Роль там только `api`: опрос портала не стартует, worker остаётся один. Обычный `infra/deploy/update.sh` этот файл не подключает, поэтому реплика сама не поднимается.
 
-```yaml
-backend-2:
-  build: ./backend
-  environment:
-    APP_ROLE: api
-    REDIS_URL: redis://smarttransit-redis:6379/0
-    # остальные переменные — как у backend, включая OSRM_BASE_URL и TILE_INTERNAL_URL
-  ports:
-    - "8097:8000"
+```bash
+cd /opt/smarttransit
+docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml up -d --no-deps backend-2
+curl -fsS http://127.0.0.1:8097/health
 ```
 
-Проверка после выкладки: `GET /health` (процесс и фид) и `GET /api/v1/map/status` (тайлы и OSRM: `ok`, `down` или `off`). Отказ карты не роняет `/health` и не перезапускает контейнер. `infra/deploy/update.sh` печатает оба ответа и считает деплой успешным по `/health`.
+В ответе health поле `role` должно быть `api`. Остановка, трафик остаётся на порту 8096:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.replica.yml stop backend-2
+```
+
+Порты 80 и 443 на этом VPS держит общий Caddy, не контейнер проекта. Когда реплика уже отвечает на 8097, в блок `agentbi.online` того Caddy добавляют второй адрес. Пока строка одна, весь трафик идёт на первую копию.
+
+```
+reverse_proxy 172.19.0.1:8096 172.19.0.1:8097
+```
+
+Адрес шлюза сети `gameforge_gamedev` нужно сверить (`docker network inspect`), сейчас это `172.19.0.1`. После правки: `docker exec gameforge-caddy-1 caddy reload --config /etc/caddy/Caddyfile`. Чтобы вернуть как было, второй адрес убирают и снова делают reload. `caddy fmt --overwrite` для этого общего файла не используют.
+
+Проверка после выкладки, на сервере:
+
+```bash
+curl -fsS http://127.0.0.1:8096/health
+curl -fsS http://127.0.0.1:8096/api/v1/feed/status
+curl -fsS http://127.0.0.1:8096/api/v1/map/status
+curl -fsS http://127.0.0.1:8096/api/v1/schedule/status
+```
+
+`/health` обязан ответить. Остальные три показывают фид, карту и расписание. У тайлов и OSRM в `map/status` поля `state` (`ok`, `down`, `off`), `latency_ms` и `detail`. `down` и `off` деплой не отменяют и контейнер не перезапускают. То же делает `infra/deploy/update.sh`: без `/health` он завершается с ошибкой, без карты — только печатает предупреждение.
 
 `/health` всегда отвечает 200, если процесс жив. Поле `feed` показывает уровень фида. Резкое падение числа машин, рост среднего возраста и переход в stale, lost или offline пишутся в лог. Если задан `ALERT_WEBHOOK_URL`, туда уходит POST с теми же полями, не чаще чем раз в `ALERT_MIN_SECONDS` (по умолчанию 300). Восстановление фида отправляется сразу.
 
@@ -247,7 +265,7 @@ Android-виджет ту же группу не использует.
 | GET | `/api/v1/meta` | Время сервера и пороги свежести |
 | GET | `/api/v1/routes` | Маршруты и остановки для линий на карте |
 | GET | `/api/v1/vehicles` | Снимок машин. При сбое Redis — 200 и `degraded: true` |
-| GET | `/api/v1/map/status` | Тайлы и OSRM: `ok`, `down` или `off`. На `/health` не влияет |
+| GET | `/api/v1/map/status` | Тайлы и OSRM: `state`, `latency_ms`, `detail`. На `/health` не влияет |
 | GET | `/api/v1/tiles/{z}/{x}/{y}.png` | PNG своего тайл-сервера |
 | GET | `/api/v1/stops/nearby` | Остановки в радиусе и ближайшие прибытия |
 | GET | `/api/v1/stops/{id}/arrivals` | Прогноз по остановке |

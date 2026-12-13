@@ -37,8 +37,12 @@ async def legal(kind: str) -> LegalDocumentOut:
 
 
 @router.get("/map/status", tags=["map"])
-async def map_services() -> dict[str, str]:
-    """Тайлы и OSRM. Не входит в /health: их отказ не перезапускает API."""
+async def map_services() -> dict[str, dict[str, object]]:
+    """Тайлы и OSRM. Не входит в /health: их отказ не перезапускает API.
+
+    У tiles и osrm всегда поля state, latency_ms и detail.
+    state: ok, down или off.
+    """
     return await map_status()
 
 
